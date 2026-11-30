@@ -538,6 +538,20 @@ impl RemoteBackend {
             })
     }
 
+    /// Whether the board says the agent behind `source` is gone: `None` while it cannot say, offline, before the
+    /// board is synced, or for a source that is not an agent's session.
+    pub fn preview_source_gone(&self, source: &PreviewSource) -> Option<bool> {
+        let PreviewSource::Session(id) = source else { return None };
+        if !self.tunnels() {
+            return None;
+        }
+        let s = self.state.borrow();
+        if s.resyncing || s.mirror.epoch.is_none() {
+            return None;
+        }
+        Some(s.mirror.sessions.get(id).is_none_or(|agent| agent.status == atomics_core::session::AgentStatus::Exited))
+    }
+
     /// Set only by a native platform that implements local TCP listeners.
     pub fn enable_native_previews(&self) {
         self.native_previews.set(true);

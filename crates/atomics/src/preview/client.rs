@@ -411,7 +411,10 @@ impl Client {
     fn request(&mut self, source: PreviewSource, preview: Preview) -> io::Result<()> {
         preview.validate().map_err(io::Error::other)?;
         if !self.choices.contains_key(&preview.port) && self.choices.len() >= MAX_TUNNELS {
-            return Err(io::Error::other("too many previews"));
+            self.make_room();
+            if self.choices.len() >= MAX_TUNNELS {
+                return Err(io::Error::other("too many previews"));
+            }
         }
         let port = preview.port;
         if self.shared.lock().listeners.contains_key(&port)
@@ -438,11 +441,42 @@ impl Client {
                 tls,
                 launch_browser: true,
                 waiting_since: Some(atomics_core::store::now()),
+                chosen_at: atomics_core::store::now(),
                 next_attempt: 0,
             },
         );
         self.save(port);
         Ok(())
+    }
+
+    /// A preview that has waited past its time for an agent the board no longer has is forgotten: it would only fill
+    /// the window's list and its limit. One whose agent is still there stays, to Retry.
+    fn forget_stale(&mut self, remote: &RemoteBackend, now: u64) {
+        let stale: Vec<u16> = self
+            .choices
+            .iter()
+            .filter(|(_, choice)| {
+                choice.paused(now)
+                    && choice.source.as_ref().and_then(|source| remote.preview_source_gone(source)) == Some(true)
+            })
+            .map(|(port, _)| *port)
+            .collect();
+        for port in stale {
+            self.stop(port);
+        }
+    }
+
+    /// The window holds as many previews as it may: the oldest gives way, a closed or paused one before an open one.
+    fn make_room(&mut self) {
+        let open: Vec<u16> = self.shared.lock().listeners.keys().copied().collect();
+        let oldest = self
+            .choices
+            .iter()
+            .min_by_key(|(port, choice)| (open.contains(port), choice.chosen_at))
+            .map(|(port, _)| *port);
+        if let Some(port) = oldest {
+            self.stop(port);
+        }
     }
 
     fn bind(&mut self, port: u16, preferred: u16, tls: bool) -> io::Result<u16> {
@@ -593,6 +627,7 @@ impl Client {
         let checked = std::mem::take(&mut tunnels.checked);
         drop(tunnels);
         self.reconcile(remote, now, checked);
+        self.forget_stale(remote, now);
         let mut tunnels = self.shared.lock();
         // Frames that came the window's way: from a backend fed by hand rather than a tapped connection.
         let mut came = remote.take_tunnel_messages();
@@ -835,6 +870,27 @@ mod tests {
             std::net::TcpStream::connect((ip, local)).expect("the forward owns this address");
             assert!(TcpListener::bind((ip, local)).is_err());
         }
+    }
+
+    #[test]
+    fn a_full_window_closes_its_oldest_preview_for_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = Client::default();
+        client.restore(dir.path().into());
+        let source = PreviewSource::Session("web".into());
+        let first = 20_001u16;
+        for (age, port) in (first..first + MAX_TUNNELS as u16).enumerate() {
+            client.request(source.clone(), Preview { port, ..Default::default() }).unwrap();
+            client.choices.get_mut(&port).unwrap().chosen_at = 1_000 + age as u64;
+        }
+        // One saved before choices kept their time reads as the oldest of all.
+        client.choices.get_mut(&(first + 4)).unwrap().chosen_at = 0;
+        let new = first + MAX_TUNNELS as u16;
+        client.request(source, Preview { port: new, ..Default::default() }).unwrap();
+        assert_eq!(client.choices.len(), MAX_TUNNELS);
+        assert!(!client.choices.contains_key(&(first + 4)), "the oldest gave way");
+        assert!(client.choices.contains_key(&first) && client.choices.contains_key(&new));
+        assert!(!dir.path().join(format!("{}.json", first + 4)).exists(), "and is forgotten on disk too");
     }
 
     #[test]

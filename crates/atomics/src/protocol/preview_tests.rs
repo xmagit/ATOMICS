@@ -373,6 +373,41 @@ fn preview_recovery_requires_the_same_sessions_current_declaration() {
 }
 
 #[test]
+fn a_paused_preview_of_an_agent_the_board_no_longer_has_is_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    // Saved by an earlier window an hour ago: one for an agent that is gone, one for an agent still on the board.
+    let save = |port: u16, session: &str| {
+        let saved = serde_json::json!({
+            "source": session, "preview": {"port": port, "path": "/", "label": ""}, "local": port, "tls": false,
+            "waiting_since": atomics_core::store::now() - 3600,
+        });
+        std::fs::write(dir.path().join(format!("{port}.json")), serde_json::to_vec(&saved).unwrap()).unwrap();
+    };
+    save(41_001, "gone");
+    save(41_002, "web");
+    let mut web = session("web", "web", AgentStatus::Working);
+    web.previews.push(Preview { port: 41_002, ..Default::default() });
+    let mut native = crate::preview::client::Client::default();
+    native.restore(dir.path().into());
+    let remote = atomics_web::remote::RemoteBackend::new("stale-test");
+    remote.enable_native_previews();
+    native.pump(&remote, None);
+    assert!(dir.path().join("41001.json").exists(), "offline, nothing can say the agent is gone");
+    let f = start();
+    f.projections.publish_sessions(vec![web]);
+    let (link, events) = live_link(&f, &remote, &native);
+    while !remote.offers_preview(&PreviewSource::Session("web".into()), 41_002) {
+        let event = events.recv_timeout(wait(Duration::from_secs(3))).unwrap();
+        if let crate::client::link::Event::Frame { frame, .. } = event {
+            remote.receive(*frame.unwrap());
+        }
+    }
+    native.pump(&remote, Some((7, link.frames())));
+    assert!(!dir.path().join("41001.json").exists(), "the gone agent's preview is forgotten");
+    assert!(dir.path().join("41002.json").exists(), "the live agent's stays, to Retry");
+}
+
+#[test]
 fn a_listener_revoked_while_connecting_is_refused_before_the_tunnel_opens() {
     let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = service.local_addr().unwrap();

@@ -15,6 +15,10 @@ pub(super) struct Choice {
     pub tls: Option<bool>,
     /// Wall time so closing the window while waiting does not restart the deadline.
     pub waiting_since: Option<u64>,
+    /// Wall time it was chosen: when the window holds as many previews as it may, the oldest gives way. A choice saved
+    /// before this was kept reads as the oldest of all.
+    #[serde(default)]
+    pub chosen_at: u64,
     #[serde(skip)]
     pub next_attempt: u64,
     #[serde(skip)]
