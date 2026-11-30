@@ -743,6 +743,9 @@ pub enum MenuKind {
     Copilot,
     /// "Run this command?" or "Run this MCP tool?" over "→ Run (once) (y)"
     Cursor,
+    /// A question of Claude Code's own over numbered Yes and No choices, such as "Allow this read outside the
+    /// working directories?": the person's to answer, from the approval banner or the terminal, never the chief's.
+    ClaudeDialog,
 }
 
 impl MenuKind {
@@ -752,6 +755,7 @@ impl MenuKind {
             Self::Claude => "claude",
             Self::Copilot => "copilot",
             Self::Cursor => "cursor",
+            Self::ClaudeDialog => "claude-dialog",
         }
     }
 }
@@ -769,7 +773,8 @@ pub struct NativeMenu {
     pub command: Option<String>,
     /// Why Codex asks, from its "Reason:"; the title Copilot gives a command, or the reason Cursor shows.
     pub reason: Option<String>,
-    /// For Copilot and Cursor, the MCP tool a menu asks about; `None` for a shell command.
+    /// For Copilot and Cursor, the MCP tool a menu asks about; `None` for a shell command. For a Claude dialog, the
+    /// tool whose call it asks about, such as `Read`.
     pub tool: Option<String>,
     /// Copilot's and Cursor's choices as shown, which bind an answer to this very menu.
     pub choices: Vec<String>,
@@ -796,8 +801,12 @@ fn choice(line: &str) -> Option<(&str, &str)> {
 /// following command?" or Claude's "Bash command … Do you want to proceed?". Menus for edits,
 /// terminal input or questions are not command approvals, and neither is a menu already answered.
 pub fn native_menu(screen: &str) -> Option<NativeMenu> {
-    codex_menu(screen).or_else(|| claude_menu(screen))
+    codex_menu(screen).or_else(|| claude_menu(screen)).or_else(|| claude_dialog(screen))
 }
+
+/// Who may answer a Claude dialog: it can widen what an agent may do from now on.
+pub const CLAUDE_DIALOG_AUTHORITY: &str =
+    "Claude asks the person this question: answer it in the ATOMICS window, not with atomics_approve.";
 
 pub const INCOMPLETE_MENU: &str =
     "Permission approval is pending. The menu is not fully visible. Answer it in the ATOMICS desktop window.";
@@ -946,6 +955,9 @@ impl NativeMenu {
 pub fn native_key(screen: &str, menu: &NativeMenu, decision: Decision) -> Option<String> {
     if matches!(menu.kind, MenuKind::Copilot | MenuKind::Cursor) {
         return cli_key(screen, menu, decision);
+    }
+    if menu.kind == MenuKind::ClaudeDialog {
+        return dialog_key(screen, menu, decision);
     }
     let visible = native_menu(screen).filter(|visible| visible.same(menu))?;
     if visible.clipped {
@@ -1242,6 +1254,106 @@ fn claude_key(choices: &[&str], decision: Decision) -> Option<String> {
             })
             .then(|| "\x1b".into()),
     }
+}
+
+/// A Claude dialog as drawn: its question, the tool call it asks about, its choices and which one is focused.
+struct Dialog<'a> {
+    question: &'a str,
+    subject: Option<String>,
+    choices: Vec<&'a str>,
+    focused: usize,
+}
+
+fn yes_choice(label: &str) -> bool {
+    label == "Yes" || label.starts_with("Yes,")
+}
+
+fn no_choice(label: &str) -> bool {
+    label == "No" || label.starts_with("No,")
+}
+
+/// Claude Code's own question at the bottom of `screen`: a line ending in "?", numbered choices right under it with
+/// one focused, a plain Yes and a plain No among them, and "Esc to cancel" below. A "↑ N more lines" note may sit
+/// between the choices and the footer; a "↓" one means choices are hidden, and nothing is answered from here then.
+/// Its command menu, folder trust and setup screens with other choices ("Not now") are not dialogs.
+fn dialog_parts(screen: &str) -> Option<Dialog<'_>> {
+    let lines: Vec<&str> = screen.trim_end().lines().collect();
+    let footer = lines.iter().rposition(|line| compact(line).to_lowercase().contains("esctocancel"))?;
+    let mut end = footer;
+    while end > 0 && (lines[end - 1].trim().is_empty() || lines[end - 1].trim_start().starts_with(['↑', '↓'])) {
+        end -= 1;
+    }
+    if lines[end..footer].iter().any(|line| line.trim_start().starts_with('↓')) {
+        return None;
+    }
+    let mut start = end;
+    while start > 0 && choice(lines[start - 1]).is_some() {
+        start -= 1;
+    }
+    let rows = &lines[start..end];
+    let numbered = rows.iter().enumerate().all(|(at, row)| choice(row).is_some_and(|(n, _)| n == (at + 1).to_string()));
+    if rows.len() < 2 || !numbered {
+        return None;
+    }
+    let focused: Vec<usize> =
+        rows.iter().enumerate().filter(|(_, row)| row.trim_start().starts_with('❯')).map(|(at, _)| at).collect();
+    let [focused] = focused[..] else { return None };
+    let choices: Vec<&str> = rows.iter().filter_map(|row| choice(row)).map(|(_, label)| label.trim()).collect();
+    if !choices.iter().any(|label| yes_choice(label)) || !choices.iter().any(|label| no_choice(label)) {
+        return None;
+    }
+    let at = lines[..start].iter().rposition(|line| !line.trim().is_empty())?;
+    let question = lines[at].trim();
+    if !question.ends_with('?') || question == CLAUDE_QUESTION || folder_trust_visible(screen) {
+        return None;
+    }
+    // The call it asks about, drawn above a dashed rule and wrapped like any long line: "Read(/a/long/pa" "th.png)".
+    let subject = lines[..at].iter().rposition(|line| line.trim_start().starts_with('╌')).and_then(|rule| {
+        let call = lines[..rule].iter().rposition(|line| {
+            let line = line.trim();
+            line.split_once('(').is_some_and(|(tool, _)| {
+                !tool.is_empty()
+                    && tool.chars().all(|c| c.is_ascii_alphanumeric())
+                    && tool.starts_with(char::is_uppercase)
+            })
+        })?;
+        Some(lines[call..rule].iter().map(|line| line.trim()).collect::<String>())
+    });
+    Some(Dialog { question, subject, choices, focused })
+}
+
+fn claude_dialog(screen: &str) -> Option<NativeMenu> {
+    let dialog = dialog_parts(screen)?;
+    let tool = dialog.subject.as_deref().and_then(|call| call.split_once('(')).map(|(tool, _)| tool.to_string());
+    Some(NativeMenu {
+        kind: MenuKind::ClaudeDialog,
+        clipped: false,
+        command: Some(dialog.subject.clone().unwrap_or_else(|| dialog.question.to_string())),
+        reason: Some(dialog.question.to_string()),
+        tool: Some(tool.unwrap_or_else(|| "Claude".into())),
+        choices: dialog.choices.iter().map(|label| (*label).to_string()).collect(),
+    })
+}
+
+/// The keys that answer a Claude dialog still on screen: Esc cancels this one request, Allow takes the plain or
+/// one-time Yes and Allow always the Yes that keeps allowing. The focus moves there with arrows and Enter takes it, so
+/// no key ever lands on another choice or in a menu drawn after this one.
+fn dialog_key(screen: &str, menu: &NativeMenu, decision: Decision) -> Option<String> {
+    if !claude_dialog(screen).is_some_and(|shown| shown.same(menu)) {
+        return None;
+    }
+    let dialog = dialog_parts(screen)?;
+    let target = match decision {
+        Decision::Deny => return Some("\x1b".into()),
+        Decision::Allow => dialog.choices.iter().position(|label| *label == "Yes" || label.starts_with("Yes, but")),
+        Decision::AllowAlways => dialog.choices.iter().position(|label| label.starts_with("Yes, and")),
+    }?;
+    let (arrow, steps) = if target >= dialog.focused {
+        ("\x1b[B", target - dialog.focused)
+    } else {
+        ("\x1b[A", dialog.focused - target)
+    };
+    Some(format!("{}\r", arrow.repeat(steps)))
 }
 
 /// Match a complete native menu command, expanding hidden or truncated commands first.
@@ -2354,5 +2466,64 @@ mod tests {
             !policy.allows(&request(&format!("{wrapped} -- cat local.txt"), dir.path()), dir.path()),
             "queue is unwrapped in requests, not in configured prefixes"
         );
+    }
+
+    const READ_DIALOG: &str = " Read(/tmp/claude-1000/-home-user-repos-app/2824b475/scratc
+ hpad/shots/1-start.png)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Auto mode and the sandbox read outside the working directories without asking. Yes or No answers for this read;
+ the rest is for later reads.
+
+ Allow this read outside the working directories?
+ ❯ 1. Yes, and keep allowing any reads outside the working directories
+   2. No, and block reads outside the working directories from now on
+   3. No, and ask again next time
+   4. Yes, but ask again next time
+ ↑ 3 more lines
+ Esc to cancel · Tab to amend";
+
+    #[test]
+    fn a_claude_dialog_is_a_native_menu_the_banner_answers_with_arrows_and_enter() {
+        let menu = native_menu(READ_DIALOG).expect("the read dialog is a menu");
+        assert_eq!(menu.kind, MenuKind::ClaudeDialog);
+        assert_eq!(menu.tool.as_deref(), Some("Read"));
+        assert_eq!(
+            menu.command.as_deref(),
+            Some("Read(/tmp/claude-1000/-home-user-repos-app/2824b475/scratchpad/shots/1-start.png)"),
+            "the wrapped call reads whole"
+        );
+        assert_eq!(menu.reason.as_deref(), Some("Allow this read outside the working directories?"));
+        assert_eq!(menu.choices.len(), 4);
+        assert!(!menu.clipped && !menu.single_command(READ_DIALOG), "never allowed by a rule, only by a person");
+        let down = "\x1b[B";
+        assert_eq!(native_key(READ_DIALOG, &menu, Decision::Allow), Some(format!("{}\r", down.repeat(3))), "once");
+        assert_eq!(native_key(READ_DIALOG, &menu, Decision::AllowAlways).as_deref(), Some("\r"), "keep allowing");
+        assert_eq!(native_key(READ_DIALOG, &menu, Decision::Deny).as_deref(), Some("\x1b"), "cancels this read only");
+
+        // The person moved the focus in the terminal: the same dialog, answered from where the focus is now.
+        let moved = READ_DIALOG
+            .replace("❯ 1. Yes, and keep", "  1. Yes, and keep")
+            .replace("  3. No, and ask again", "❯ 3. No, and ask again");
+        assert!(native_menu(&moved).is_some_and(|shown| shown.same(&menu)));
+        assert_eq!(native_key(&moved, &menu, Decision::Allow), Some(format!("{down}\r")));
+        assert_eq!(native_key(&moved, &menu, Decision::AllowAlways), Some("\x1b[A\x1b[A\r".into()));
+
+        // Another question in its place takes no key meant for this one.
+        let other = READ_DIALOG.replace("Allow this read", "Allow this write");
+        assert_eq!(native_key(&other, &menu, Decision::Allow), None);
+    }
+
+    #[test]
+    fn setup_screens_hidden_choices_and_the_command_menu_are_not_claude_dialogs() {
+        let teach = "  Teach auto mode about your environment?\n\n  Auto mode works better when it knows your environment.\n\n  ❯ 1. Yes\n    2. Not now\n    3. Don't show again\n\n  Enter to confirm · Esc to cancel";
+        assert!(native_menu(teach).is_none(), "no plain No: a setup screen, not a permission");
+        let hidden = READ_DIALOG.replace(" ↑ 3 more lines", " ↓ 2 more");
+        assert!(native_menu(&hidden).is_none(), "choices below the screen are not answered from here");
+        let unfocused = READ_DIALOG.replace("❯ 1.", "  1.");
+        assert!(native_menu(&unfocused).is_none());
+        let statement = READ_DIALOG.replace("directories?\n ❯", "directories.\n ❯");
+        assert!(native_menu(&statement).is_none(), "a question asks");
+        let bash = "Bash command\n\n  cargo test\n  Run the tests\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently (esc)\n\nEsc to cancel";
+        assert_eq!(native_menu(bash).map(|menu| menu.kind), Some(MenuKind::Claude));
     }
 }

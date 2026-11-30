@@ -356,6 +356,17 @@ impl State {
                         {
                             ControlResponse::error(atomics_core::approvals::INCOMPLETE_MENU)
                         }
+                        // A Claude dialog can widen what an agent may do from now on: the person answers it, in
+                        // the window, never the chief or an agent through this request.
+                        _ if self.control_caller.is_some()
+                            && self.sessions[index]
+                                .approvals
+                                .first()
+                                .and_then(|p| p.native.as_ref())
+                                .is_some_and(|menu| menu.kind == atomics_core::approvals::MenuKind::ClaudeDialog) =>
+                        {
+                            ControlResponse::error(atomics_core::approvals::CLAUDE_DIALOG_AUTHORITY)
+                        }
                         None => {
                             let worker = &self.sessions[index];
                             if worker.terminal.as_ref().is_some_and(Terminal::permission_pending) {

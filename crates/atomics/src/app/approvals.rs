@@ -1895,6 +1895,44 @@ with open("keys", "wb", buffering=0) as keys:
     }
 
     #[test]
+    fn a_claude_dialog_is_the_persons_to_answer_from_the_banner_never_the_chiefs() {
+        with_app(
+            "app::approvals::tests::a_claude_dialog_is_the_persons_to_answer_from_the_banner_never_the_chiefs",
+            |app, _| {
+                let terminal = menu_agent(app, &[&recorded("claude-2.1.328-read-outside-dialog.txt")]);
+                let mut worker = session("worker", AgentKind::Generic, AgentStatus::Done, &app.runtime.launch_dir);
+                worker.terminal = Some(terminal);
+                app.runtime.sessions = vec![worker];
+                app.runtime.busy_checked = Instant::now() - Duration::from_secs(1);
+                app.runtime.track_busy();
+                let worker = &app.runtime.sessions[0];
+                assert_eq!(worker.status, AgentStatus::NeedsInput);
+                assert_eq!(worker.approvals.len(), 1, "the dialog is the banner's request");
+                let id = worker.approvals[0].id.clone();
+                assert_eq!(worker.approvals[0].request.tool, "Read");
+                assert_eq!(
+                    worker.approvals[0].request.reason.as_deref(),
+                    Some("Allow this read outside the working directories?")
+                );
+                let listed = request(app, json!({"cmd":"list"})).result;
+                assert_eq!(listed["sessions"][0]["approval_menu"], "claude-dialog");
+
+                // The chief or an agent cannot answer it for the person.
+                app.runtime.control_caller = Some("chief".into());
+                let refused =
+                    request(app, json!({"cmd":"approve", "session":"worker", "request":id, "decision":"allow"}));
+                app.runtime.control_caller = None;
+                assert_eq!(refused.error.as_deref(), Some(atomics_core::approvals::CLAUDE_DIALOG_AUTHORITY));
+                assert_eq!(app.runtime.sessions[0].approvals.len(), 1, "still the person's to answer");
+
+                // The person's Allow takes the one-time Yes: three rows down, then Enter.
+                app.runtime.decide_displayed(&id, Decision::Allow, None).unwrap();
+                shows(app.runtime.sessions[0].terminal.as_ref().unwrap(), "Keys: 1b 5b 42 1b 5b 42 1b 5b 42 0d");
+            },
+        );
+    }
+
+    #[test]
     fn recorded_native_menus_are_the_one_pending_approval_for_approve_send_and_tiles() {
         with_app(
             "app::approvals::tests::recorded_native_menus_are_the_one_pending_approval_for_approve_send_and_tiles",

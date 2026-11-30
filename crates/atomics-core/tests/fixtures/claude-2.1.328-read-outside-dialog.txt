@@ -1,0 +1,12 @@
+ Read(/tmp/claude-1000/-home-user-repos-app/2824b475/scratc
+ hpad/shots/1-start.png)
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Auto mode and the sandbox read outside the working directories without asking.
+
+ Allow this read outside the working directories?
+ ❯ 1. Yes, and keep allowing any reads outside the working directories
+   2. No, and block reads outside the working directories from now on
+   3. No, and ask again next time
+   4. Yes, but ask again next time
+ ↑ 3 more lines
+ Esc to cancel · Tab to amend
