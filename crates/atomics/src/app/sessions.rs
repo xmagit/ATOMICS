@@ -1555,6 +1555,7 @@ impl State {
     pub(super) fn verify_deliveries(&mut self) {
         let mut warnings = Vec::new();
         let mut delivered = Vec::new();
+        let mut queued_for_chief = Vec::new();
         for session in &mut self.sessions {
             if !session.terminal.as_ref().is_some_and(Terminal::exited)
                 && (session.approval_hold || !session.approvals.is_empty())
@@ -1619,6 +1620,9 @@ impl State {
                 continue;
             }
             if queued && !terminal.exited() {
+                if session.chief && !pending.queued {
+                    queued_for_chief.push(session.id.clone());
+                }
                 pending.queued = true;
                 pending.sent = Instant::now();
                 if let Some(reply) = pending.reply.take() {
@@ -1683,6 +1687,14 @@ impl State {
         }
         for id in delivered {
             self.delivery_event(&id);
+        }
+        // The chief's CLI holds a message typed mid-turn until the step it is on ends. Once it shows the message
+        // queued, a wait it is in answers, and the message is handed over at that boundary. Ending the wait before the
+        // CLI queued the text would only start the next wait without it.
+        for id in queued_for_chief {
+            if let Some(index) = self.sessions.iter().position(|session| session.id == id) {
+                self.end_chief_wait(index);
+            }
         }
     }
 
@@ -2256,12 +2268,7 @@ impl State {
             return Delivery::Held;
         }
         drop(paused);
-        let delivery = self.deliver_in_terminal(index, text, now);
-        // Whatever way it came (a window's Steer, ctl, a held message let go), a chief that waits takes it at once.
-        if self.sessions[index].chief && matches!(delivery, Delivery::Sent | Delivery::Pending | Delivery::Queued) {
-            self.end_chief_wait(index);
-        }
-        delivery
+        self.deliver_in_terminal(index, text, now)
     }
 
     pub(super) fn prepare_chief_send(&mut self, index: usize) -> bool {
@@ -4935,6 +4942,71 @@ exec '{real_git}' "$@"
                 assert!(app.runtime.sessions[0].send_now.is_none());
             }
         });
+    }
+
+    #[test]
+    fn a_waiting_chief_is_answered_once_its_cli_shows_the_message_queued() {
+        with_app(
+            "app::sessions::tests::a_waiting_chief_is_answered_once_its_cli_shows_the_message_queued",
+            |app, _| {
+                let folder = app.runtime.launch_dir.canonicalize().unwrap();
+                let config = crate::setup::agent_claude_dir();
+                std::fs::create_dir_all(&config).unwrap();
+                std::fs::write(config.join("trusted-folders"), format!("{}\n", folder.display())).unwrap();
+                let program = crate::app::tests::fixture_agent("claude");
+                let terminal = Terminal::spawn(
+                    app.runtime.wake.clone(),
+                    app.runtime.theme.terminal_colors(),
+                    program.to_string_lossy().into_owned(),
+                    ["--mode", "busy", "--session-id", "chief"].map(str::to_owned).into(),
+                    &folder,
+                    [("CLAUDE_CONFIG_DIR".into(), config.to_string_lossy().into_owned())].into(),
+                    100,
+                )
+                .unwrap();
+                let deadline = || Instant::now() + crate::test_support::scaled_timeout(Duration::from_secs(10));
+                let ready_by = deadline();
+                while !terminal.screen_text(60).contains("Working…") {
+                    assert!(Instant::now() < ready_by, "the fixture chief did not start");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let mut chief = session("chief", AgentKind::Claude, AgentStatus::Working, &folder);
+                chief.chief = true;
+                chief.terminal = Some(terminal);
+                app.runtime.sessions = vec![chief];
+                // The chief waits in atomics_wait, with nothing to tell it.
+                let (reply, answer) = std::sync::mpsc::channel();
+                app.runtime.control_caller = Some("chief".into());
+                let wait = atomics_core::control::ControlRequest::Wait {
+                    sessions: vec![],
+                    statuses: vec![],
+                    after: None,
+                    timeout_secs: Some(90),
+                    compact: true,
+                    full_sessions: false,
+                };
+                app.runtime.control(wait, reply);
+                app.runtime.control_caller = None;
+                assert!(answer.try_recv().is_err(), "it waits");
+                let sent =
+                    request(app, json!({"cmd":"send","session":"chief","text":"Check the docs before the release"}));
+                assert!(sent.ok, "{sent:?}");
+                assert!(
+                    answer.try_recv().is_err(),
+                    "typed is not queued yet: an answer now would start the next wait without it"
+                );
+                let queued_by = deadline();
+                while !app.runtime.sessions[0].pending.as_ref().is_some_and(|pending| pending.queued) {
+                    assert!(Instant::now() < queued_by, "the fixture chief did not queue the prompt");
+                    app.runtime.verify_deliveries();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(
+                    matches!(answer.try_recv(), Ok(ControlOutcome::Done(_))),
+                    "once the CLI shows it queued, the wait answers, and the message goes over at that step's end"
+                );
+            },
+        );
     }
 
     #[test]
