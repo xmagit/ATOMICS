@@ -211,8 +211,9 @@ fn chief_update(payload: &serde_json::Value) -> Option<String> {
     assistant_update(&read_tail(&file)?, id)
 }
 
-/// Ignore tool I/O, reasoning, subagents and previous turns. A provider can flush the same
-/// statement at several hooks; the host coalesces it against the current conversation.
+/// Ignore tool I/O, reasoning, subagents and previous turns; keep the progress updates Claude writes
+/// between tool calls. A provider can flush the same statement at several hooks; the host coalesces
+/// it against the current conversation.
 fn assistant_update(tail: &str, id: &str) -> Option<String> {
     for line in tail.lines().rev() {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else { continue };
@@ -241,14 +242,21 @@ pub(crate) fn claude_assistant_text(record: &serde_json::Value, id: &str) -> Opt
     if record["message"]["model"] == "<synthetic>" && record["isApiErrorMessage"] != true {
         return None;
     }
+    // With `thinkingDisplay` "updates", Claude writes what it tells the user between tool calls as a thinking
+    // block: that is the turn's progress, not its reasoning, which stays hidden in every other display.
+    let updates = record["thinkingDisplay"] == "updates";
     let text = record["message"]["content"]
         .as_array()?
         .iter()
-        .filter(|part| part["type"] == "text")
-        .filter_map(|part| part["text"].as_str())
+        .filter_map(|part| match part["type"].as_str() {
+            Some("text") => part["text"].as_str(),
+            Some("thinking") if updates => part["thinking"].as_str(),
+            _ => None,
+        })
+        .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-    (!text.trim().is_empty()).then_some(text)
+    (!text.is_empty()).then_some(text)
 }
 
 /// Names the pull request the call made, which the host does not see in the summary it is sent.
@@ -370,6 +378,24 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_claude_progress_update_between_tool_calls_is_the_chiefs_update_and_reasoning_is_not() {
+        let turn = |display: &str, thinking: &str| {
+            format!(
+                "{}\n{}\n",
+                r#"{"type":"user","sessionId":"guide","message":{"content":"start"}}"#,
+                serde_json::json!({"type":"assistant","sessionId":"guide","thinkingDisplay":display,"message":{"content":[
+                    {"type":"thinking","thinking":thinking},{"type":"tool_use","input":{"key":"private"}}
+                ]}})
+            )
+        };
+        let update = "The board's label was stale and is cleared; RabbitMQ is still starting.";
+        assert_eq!(assistant_update(&turn("updates", update), "guide").as_deref(), Some(update));
+        assert_eq!(assistant_update(&turn("updates", ""), "guide"), None, "an empty update says nothing");
+        assert_eq!(assistant_update(&turn("summarized", "my reasoning"), "guide"), None, "reasoning stays hidden");
+        assert_eq!(assistant_update(&turn("omitted", "hidden"), "guide"), None);
     }
 
     #[test]
