@@ -876,12 +876,27 @@ pub(crate) fn usage_rows(backend: &dyn Backend, unknown: bool) -> usize {
 
 /// The height [`usage_meters`] takes for `rows` providers: its rule, its word and a meter each.
 pub(crate) fn usage_height(rows: usize) -> f32 {
-    if rows == 0 { 0.0 } else { 30.0 + rows as f32 * 35.0 }
+    if rows == 0 { 0.0 } else { 30.0 + rows as f32 * 40.0 }
 }
 
-/// Each provider running now as a compact meter: its name, what is left and a bar; a click shows its details. With
-/// `unknown`, a provider without a reading yet has its row too, quiet and with an empty bar, as the full window's
-/// sidebar shows what runs.
+/// The windows a provider's meter names, shortest first: the five-hour session and the week, each with what is
+/// left. Only windows that have not reset since the reading count; a provider with a current budget shows that
+/// instead, so it gets none.
+pub fn meter_windows(usage: &atomics_core::usage::Usage, now: i64) -> Vec<(&'static str, f64)> {
+    if usage.budget.as_ref().is_some_and(|budget| budget.is_current(now)) {
+        return Vec::new();
+    }
+    [("5h", &usage.session), ("week", &usage.weekly)]
+        .into_iter()
+        .filter_map(|(label, window)| {
+            window.as_ref().filter(|window| window.resets_at > now).map(|window| (label, window.left_percent))
+        })
+        .collect()
+}
+
+/// Each provider running now as a compact meter: its name, what is left of its five-hour and weekly windows, and a
+/// bar for each; a click shows its details. With `unknown`, a provider without a reading yet has its row too, quiet
+/// and with an empty bar, as the full window's sidebar shows what runs.
 pub(crate) fn usage_meters(ui: &mut egui::Ui, backend: &dyn Backend, client: &Client, unknown: bool) {
     let p = client.palette.clone();
     let Some(resources) = backend.resources() else { return };
@@ -894,40 +909,66 @@ pub(crate) fn usage_meters(ui: &mut egui::Ui, backend: &dyn Backend, client: &Cl
         .map(|id| {
             let name = atomics_core::usage::provider_display_name(id);
             let usage = resources.provider_usage(id).unwrap_or(&empty);
-            (name, quota(usage, now))
+            let quota = quota(usage, now);
+            let windows = if matches!(quota, Quota::Left(_)) { meter_windows(usage, now) } else { Vec::new() };
+            (name, quota, windows)
         })
-        .filter(|(_, quota)| unknown || *quota != Quota::Unknown)
+        .filter(|(_, quota, _)| unknown || *quota != Quota::Unknown)
         .collect();
     if known.is_empty() {
         return;
     }
     let ink = look::Ink::of(&p);
+    let level = |left: f64, normal| {
+        if left < 10.0 {
+            p.error
+        } else if left < 20.0 {
+            p.warning
+        } else {
+            normal
+        }
+    };
     look::section(ui, &p, "Usage");
     ui.separator();
-    for (name, quota) in known {
+    for (name, quota, windows) in known {
         let (value, color) = match quota {
             Quota::Unknown if unknown => ("no reading yet".to_owned(), ink.tertiary),
             Quota::Unknown => ("Unknown".to_owned(), ink.tertiary),
             Quota::Stale { left, observed_at, .. } => {
                 (crate::resources::last_reading(left, observed_at, now), ink.tertiary)
             }
-            Quota::Left(left) if left < 10.0 => (format!("{left:.0}%"), p.error),
-            Quota::Left(left) if left < 20.0 => (format!("{left:.0}%"), p.warning),
-            Quota::Left(left) => (format!("{left:.0}%"), ink.secondary),
+            Quota::Left(left) if windows.is_empty() => (format!("{left:.0}%"), level(left, ink.secondary)),
+            Quota::Left(left) => (
+                windows.iter().map(|(label, left)| format!("{label} {left:.0}%")).collect::<Vec<_>>().join(" · "),
+                level(left, ink.secondary),
+            ),
         };
-        let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
+        let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {value}")));
         crate::controls::feedback(ui, row.expand2(vec2(6.0, 2.0)), &response, 6.0, &p);
         let painter = ui.painter();
         painter.text(row.left_top(), Align2::LEFT_TOP, name, font(look::META), ink.primary);
         painter.text(row.right_top(), Align2::RIGHT_TOP, value, font(look::META), color);
-        let track = Rect::from_min_max(pos2(row.left(), row.bottom() - 9.0), pos2(row.right(), row.bottom() - 5.0));
-        painter.rect_filled(track, 2.0, p.border);
-        if let Quota::Left(left) | Quota::Stale { left, .. } = quota {
+        let full = lerp(p.success, p.muted, 0.35);
+        let track = |top: f32, bottom: f32| {
+            Rect::from_min_max(pos2(row.left(), row.bottom() - top), pos2(row.right(), row.bottom() - bottom))
+        };
+        let bar = |track: Rect, left: f64, color| {
+            painter.rect_filled(track, 2.0, p.border);
             let fill = track.with_max_x(track.left() + track.width() * (left as f32 / 100.0).clamp(0.0, 1.0));
-            let bar =
-                if matches!(quota, Quota::Left(left) if left >= 20.0) { lerp(p.success, p.muted, 0.35) } else { color };
-            painter.rect_filled(fill, 2.0, bar);
+            painter.rect_filled(fill, 2.0, color);
+        };
+        match (quota, windows.as_slice()) {
+            // Both windows: the five-hour bar above the week's, in the order the text names them.
+            (Quota::Left(_), [(_, session), (_, week)]) => {
+                bar(track(14.0, 11.0), *session, level(*session, full));
+                bar(track(8.0, 5.0), *week, level(*week, full));
+            }
+            (Quota::Left(left), _) => bar(track(9.0, 5.0), left, level(left, full)),
+            (Quota::Stale { left, .. }, _) => bar(track(9.0, 5.0), left, color),
+            (Quota::Unknown, _) => {
+                painter.rect_filled(track(9.0, 5.0), 2.0, p.border);
+            }
         }
         egui::Popup::menu(&response).show(|ui| {
             ui.set_min_width(260.0);
@@ -1133,7 +1174,8 @@ pub fn plans(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &mut 
     child.set_clip_rect(rect);
     // On phones the full account panel sits below this rail.
     let footer = rect.width() <= RAIL && backend.resources().is_some();
-    let reserve = if footer { 104.0 } else { 0.0 };
+    // Room for the meters the footer draws, and never less than the rail always kept for them.
+    let reserve = if footer { usage_height(usage_rows(backend, false)).max(104.0) } else { 0.0 };
     if touch::stacks(client.touch) {
         plan_list(&mut child, backend, client, reserve);
     } else {

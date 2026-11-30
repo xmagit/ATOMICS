@@ -4264,8 +4264,9 @@ fn usage_and_load_reach_the_wide_frame_and_the_phones_overflow_and_update_live()
             // The menu's scrolling part has its size from the next frame on.
             settled(&ctx, &mut world, &mut client, &mut view, size)
         } else {
-            // The wide sidebar's meters: what is left of each provider's tighter window; a click shows them all.
-            for label in ["Usage", "Claude", "24%", "Codex", "9%", "load 4.2"] {
+            // The wide sidebar's meters: what is left of each provider's five-hour and weekly windows; a click
+            // shows them all.
+            for label in ["Usage", "Claude", "5h 76% · week 24%", "Codex", "5h 9% · week 100%", "load 4.2"] {
                 assert!(has(&shown, label), "{size:?}: {label} missing: {shown:?}");
             }
             continue;
@@ -4325,7 +4326,9 @@ fn host_resources_explorer_and_trace_share_the_wide_frame() {
     let (ctx, mut world, mut client, mut view) = live_with(host);
     client.folds.explorer = true;
     let shown = settled(&ctx, &mut world, &mut client, &mut view, BOARD);
-    for label in ["Usage", "24%", "load 4.2", "TRACE", "2 calls", "EXPLORER", "README.md", "All ·", "Repos"] {
+    for label in
+        ["Usage", "5h 76% · week 24%", "load 4.2", "TRACE", "2 calls", "EXPLORER", "README.md", "All ·", "Repos"]
+    {
         assert!(has(&shown, label), "{label} missing from the shared frame: {shown:?}");
     }
 }
@@ -4340,7 +4343,7 @@ fn host_panels_draw_in_both_layouts_and_editor_input_uses_its_own_terminal() {
         let shown = settled(&ctx, &mut world, &mut client, &mut view, size);
         assert!(has(&shown, "EDITOR"), "{size:?}: {shown:?}");
         if !view.compact {
-            for label in ["Usage", "24%", "load 4.2", "TRACE"] {
+            for label in ["Usage", "5h 76% · week 24%", "load 4.2", "TRACE"] {
                 assert!(has(&shown, label), "{label} must coexist with the editor: {shown:?}");
             }
         }
@@ -7732,16 +7735,24 @@ fn simple_usage_tracks_span_the_rail_and_the_model_sits_beside_the_chief() {
                 },
                 |ui| draw(ui, &mut world.driver, &mut client, &mut view),
             );
+            // A full window's fill covers its track, so tracks are counted by where they sit.
             let tracks = output
                 .shapes
                 .iter()
-                .filter(|s| {
-                    matches!(&s.shape, egui::Shape::Rect(r)
-                if r.rect.top() > WIDE.1-105.0 && r.rect.right() <= atomics_ui::simple::RAIL
-                    && r.rect.width() >= atomics_ui::simple::RAIL - 30.0 && (r.rect.height()-4.0).abs() < 0.01)
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.top() > WIDE.1 - 105.0
+                            && r.rect.right() <= atomics_ui::simple::RAIL
+                            && r.rect.width() >= atomics_ui::simple::RAIL - 30.0
+                            && (r.rect.height() - 3.0).abs() < 0.01 =>
+                    {
+                        Some((r.rect.top() * 10.0).round() as i64)
+                    }
+                    _ => None,
                 })
-                .count();
-            assert_eq!(tracks, 2, "each provider has a full-width track");
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            assert_eq!(tracks, 4, "each provider has a full-width track for its five-hour and weekly windows");
         }
     }
 }

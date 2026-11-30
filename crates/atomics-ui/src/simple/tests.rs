@@ -275,6 +275,34 @@ fn a_providers_quota_keeps_the_last_reading_when_its_windows_expire() {
 }
 
 #[test]
+fn a_providers_meter_names_its_five_hour_and_weekly_windows() {
+    use atomics_core::usage::{Budget, BudgetUnit, Usage, Window};
+    let now = 10_000;
+    let window = |left, resets_at| Some(Window { left_percent: left, resets_at });
+    let both = Usage {
+        session: window(74.0, now + 600),
+        weekly: window(96.0, now + 90_000),
+        observed_at: now - 60,
+        ..Usage::default()
+    };
+    assert_eq!(meter_windows(&both, now), vec![("5h", 74.0), ("week", 96.0)], "the session no longer hides the week");
+    assert_eq!(quota(&both, now), Quota::Left(74.0), "warnings still go by the lower window");
+    let session_reset = Usage { session: window(10.0, now - 1), ..both.clone() };
+    assert_eq!(meter_windows(&session_reset, now), vec![("week", 96.0)], "a window that has reset is not shown");
+    let budget = Budget {
+        label: "Monthly".into(),
+        left_percent: 30.0,
+        used: None,
+        limit: None,
+        unit: BudgetUnit::default(),
+        resets_at: now + 600,
+    };
+    let budgeted = Usage { budget: Some(budget), ..both.clone() };
+    assert!(meter_windows(&budgeted, now).is_empty(), "a current budget keeps the single figure");
+    assert!(meter_windows(&Usage::default(), now).is_empty());
+}
+
+#[test]
 fn a_legacy_brief_pointer_uses_the_saved_opening_line() {
     let pointer = "Your task brief is in ***. Read it first and follow it exactly.";
     assert_eq!(history::opening_text(pointer, Some("Ship the release")), "Ship the release");
