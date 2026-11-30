@@ -1819,6 +1819,13 @@ fn timed_for(trace: &atomics_core::trace_feed::TraceData, plan: Option<&str>) ->
                         && original_chat.is_some_and(|(chat, first_set)| {
                             chat.is_some() && chat == entry.chat_id.as_deref() && (entry.at, entry.seq) > first_set
                         }))
+                    // What the chief says in a turn no board started (a wake, a restart) is about the boards of its
+                    // chat: it shows on each of them, where the person is looking, not only in the chief's own chat.
+                    || (entry.plan_id.is_none()
+                        && entry.turn.as_ref().is_some_and(|turn| turn.role == TurnRole::Chief)
+                        && original_chat.is_some_and(|(chat, first_set)| {
+                            chat.is_some() && chat == entry.chat_id.as_deref() && (entry.at, entry.seq) > first_set
+                        }))
             }
             None => Some(&entry.session_id) == conversation.as_ref(),
         })

@@ -243,6 +243,37 @@ fn a_preview_the_chief_reports_is_a_card_in_its_conversation() {
 }
 
 #[test]
+fn what_the_chief_says_in_a_turn_no_board_started_shows_on_the_boards_of_its_chat() {
+    let cleaner = Cleaner::default();
+    let mut log = TraceLog::default();
+    let set = HookEvent::from_payload(&serde_json::json!({
+        "hook_event_name": "PostToolUse", "session_id": "now", "tool_name": "mcp__atomics__atomics_plan_set",
+        "tool_use_id": "set", "tool_input": {"goal": "Sign-up", "tasks": [{"id": "t1"}]},
+        "tool_response": {"content": [{"type": "text", "text": "ok"}]}
+    }))
+    .unwrap();
+    log.ingest_for_plan(&set, None, &cleaner, 1, Some("board"));
+    // A restart's note starts a turn of no board; the chief's word in it is about the boards it runs.
+    log.ingest(&said("UserPromptSubmit", "prompt", "ATOMICS restarted. Call atomics_wait.", "now"), None, &cleaner, 2);
+    log.ingest(&said("Stop", "last_assistant_message", "All four agents are running.", "now"), None, &cleaner, 3);
+    let mut data = TraceData { entries: log.entries.into_iter().collect(), ..TraceData::default() };
+    for entry in &mut data.entries {
+        entry.chat_id = Some("chat-1".into());
+    }
+    let board = |data: &TraceData| timed_for(data, Some("board")).into_iter().map(|(_, said)| said).collect::<Vec<_>>();
+    let shown = board(&data);
+    assert!(shown.contains(&Said::Chief("All four agents are running.".into())), "{shown:?}");
+    assert!(
+        !shown.iter().any(|said| matches!(said, Said::User(_))),
+        "the note that started the turn is not the person's"
+    );
+
+    // In another chat it is that chat's.
+    data.entries.last_mut().unwrap().chat_id = Some("chat-2".into());
+    assert!(!board(&data).contains(&Said::Chief("All four agents are running.".into())));
+}
+
+#[test]
 fn a_boards_decision_belongs_under_the_latest_change_the_chief_made_to_it() {
     let action = |title, plan: Option<&str>, failed| Said::Action {
         title,
