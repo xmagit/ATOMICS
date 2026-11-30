@@ -327,12 +327,7 @@ impl State {
                     Err(super::chief::CLI_CHIEF_INPUT.into())
                 }
                 Delivery::Unavailable => Err("The chief cannot receive messages right now".into()),
-                delivery => {
-                    if matches!(delivery, Delivery::Sent | Delivery::Pending | Delivery::Queued) {
-                        self.end_chief_wait(index);
-                    }
-                    Ok(delivery)
-                }
+                delivery => Ok(delivery),
             },
             None => {
                 self.start_thread(thread, Some(text.to_string()), ControlOrigin::Local)?;
@@ -520,6 +515,23 @@ mod tests {
             // Its CLI hands the message over at the end of this step, so the step ends now, not in 90 s.
             let Ok(ControlOutcome::Done(response)) = answer.try_recv() else { panic!("the wait answered at once") };
             assert!(response.ok, "{response:?}");
+
+            // A window's message is a Steer to the chief's session: the same.
+            let (reply, answer) = std::sync::mpsc::channel();
+            state.control_caller = Some("fresh".into());
+            let wait = ControlRequest::Wait {
+                sessions: vec![],
+                statuses: vec![],
+                after: None,
+                timeout_secs: Some(90),
+                compact: true,
+                full_sessions: false,
+            };
+            state.control(wait, reply);
+            state.control_caller = None;
+            assert!(answer.try_recv().is_err(), "it waits again");
+            state.steer_sessions(vec!["fresh".into()], "And the article groups?".into(), false, false);
+            assert!(matches!(answer.try_recv(), Ok(ControlOutcome::Done(_))), "a Steer ends the wait too");
         });
     }
 

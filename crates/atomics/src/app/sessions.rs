@@ -2256,7 +2256,12 @@ impl State {
             return Delivery::Held;
         }
         drop(paused);
-        self.deliver_in_terminal(index, text, now)
+        let delivery = self.deliver_in_terminal(index, text, now);
+        // Whatever way it came (a window's Steer, ctl, a held message let go), a chief that waits takes it at once.
+        if self.sessions[index].chief && matches!(delivery, Delivery::Sent | Delivery::Pending | Delivery::Queued) {
+            self.end_chief_wait(index);
+        }
+        delivery
     }
 
     pub(super) fn prepare_chief_send(&mut self, index: usize) -> bool {
