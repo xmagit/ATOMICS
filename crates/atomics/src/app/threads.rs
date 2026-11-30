@@ -300,6 +300,23 @@ impl State {
         }
     }
 
+    /// The person wrote to a chief that waits in atomics_wait: the wait answers now. The chief's CLI hands a message
+    /// typed mid-turn over at the end of the step it is on, and that step can be a wait of minutes.
+    pub(super) fn end_chief_wait(&mut self, index: usize) {
+        let id = self.sessions[index].id.clone();
+        let now = Instant::now();
+        let mut ended = false;
+        for waiter in &mut self.waiters {
+            if waiter.chief.as_deref() == Some(id.as_str()) && waiter.deadline > now {
+                waiter.deadline = now;
+                ended = true;
+            }
+        }
+        if ended {
+            self.serve_waiters();
+        }
+    }
+
     /// Delivers `text` to the chief of `thread`, starting it with `text` as its first prompt where none runs.
     pub(super) fn deliver_to_thread(&mut self, thread: &str, text: &str, now: bool) -> Result<Delivery, String> {
         let chief = self.chief_of(thread).filter(|&index| self.sessions[index].current_chief());
@@ -310,7 +327,12 @@ impl State {
                     Err(super::chief::CLI_CHIEF_INPUT.into())
                 }
                 Delivery::Unavailable => Err("The chief cannot receive messages right now".into()),
-                delivery => Ok(delivery),
+                delivery => {
+                    if matches!(delivery, Delivery::Sent | Delivery::Pending | Delivery::Queued) {
+                        self.end_chief_wait(index);
+                    }
+                    Ok(delivery)
+                }
             },
             None => {
                 self.start_thread(thread, Some(text.to_string()), ControlOrigin::Local)?;
@@ -471,6 +493,34 @@ mod tests {
                 assert_eq!(wait(state, &[]), ["(waits)"], "it was told");
             },
         );
+    }
+
+    #[test]
+    fn a_message_for_a_chief_that_waits_ends_its_wait() {
+        with_app("app::threads::tests::a_message_for_a_chief_that_waits_ends_its_wait", |app, _| {
+            let state = &mut *app.runtime;
+            let dir = state.launch_dir.clone();
+            state.sessions = vec![chief("fresh", CHAT, &dir)];
+            state.record_threads();
+            let (reply, answer) = std::sync::mpsc::channel();
+            state.control_caller = Some("fresh".into());
+            let wait = ControlRequest::Wait {
+                sessions: vec![],
+                statuses: vec![],
+                after: None,
+                timeout_secs: Some(90),
+                compact: true,
+                full_sessions: false,
+            };
+            state.control(wait, reply);
+            state.control_caller = None;
+            assert!(answer.try_recv().is_err(), "nothing to tell yet: it waits");
+            let delivered = state.deliver_to_thread(CHAT, "Is anyone on the import files?", false).unwrap();
+            assert!(matches!(delivered, Delivery::Sent | Delivery::Pending | Delivery::Queued), "{delivered:?}");
+            // Its CLI hands the message over at the end of this step, so the step ends now, not in 90 s.
+            let Ok(ControlOutcome::Done(response)) = answer.try_recv() else { panic!("the wait answered at once") };
+            assert!(response.ok, "{response:?}");
+        });
     }
 
     #[test]
