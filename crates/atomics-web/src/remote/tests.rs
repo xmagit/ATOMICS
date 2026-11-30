@@ -1043,7 +1043,7 @@ fn the_frame_leaves_out_the_host_items_and_what_the_browser_cannot_do() {
         assert!(has(shown), "{shown} is missing: {text:?}");
     }
 
-    remote.state.borrow_mut().trace = fake_host::trace_data();
+    remote.state.borrow_mut().trace = std::sync::Arc::new(fake_host::trace_data());
     remote.set_chief_window(ChiefWindow { open: true, dock: ChiefDock::Docked, width: None }, true);
     assert!(frame_text(&remote).iter().any(|text| text.starts_with("TRACE")));
 
@@ -1791,6 +1791,32 @@ fn reads_are_built_once_a_change_and_follow_every_change() {
 
 /// Each page of the chief's trace is checked on its own, and the pages together still keep a trace's bounds:
 /// pages that are each well formed but add up to more than a trace holds never replace the lane.
+#[test]
+fn a_received_trace_is_one_shared_value_until_the_next_arrives() {
+    use atomics_core::trace_feed::{TraceData, TracePage};
+    let remote = connected(Role::Viewer);
+    remote.take_outgoing();
+    let deliver = |revision: u64, summary: &str| {
+        remote.receive(Envelope::host(EPOCH, Message::TraceChanged { revision: Seq(revision) }));
+        let request = remote.take_outgoing().pop().expect("the new trace is asked for");
+        let mut entry = fake_host::trace_data().entries.remove(0);
+        entry.summary = summary.into();
+        let data = TraceData { session: Some("chief".into()), entries: vec![entry], ..TraceData::default() };
+        let page = TracePage { revision: Seq(revision), offset: 0, data, next_offset: None };
+        remote.receive(Envelope::host(EPOCH, Message::TracePage(page)).reply_to(request.request_id));
+    };
+    deliver(1, "first");
+    let shown = remote.shared_trace();
+    assert!(
+        std::sync::Arc::ptr_eq(&shown, &remote.shared_trace()),
+        "frames share what arrived, so the Simple conversation is not rebuilt every frame"
+    );
+    deliver(2, "second");
+    let next = remote.shared_trace();
+    assert!(!std::sync::Arc::ptr_eq(&shown, &next), "a new trace is a new value");
+    assert_eq!(next.entries[0].summary, "second");
+}
+
 #[test]
 fn trace_pages_add_up_to_no_more_than_a_trace_holds() {
     use atomics_core::trace::{MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_LOG_BYTES, TraceEntry};

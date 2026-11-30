@@ -203,7 +203,9 @@ struct State {
     chief: ChiefWindow,
     wide: bool,
     screens: Screens,
-    trace: atomics_core::trace_feed::TraceData,
+    /// The chief's trace as last received whole. One `Arc` per trace received, so what a frame makes of it (the
+    /// Simple conversation) holds until the next one arrives instead of being rebuilt every frame.
+    trace: std::sync::Arc<atomics_core::trace_feed::TraceData>,
     past_plan: Option<PastPlan>,
     trace_loading: TraceLoading,
     trace_revision: Option<u64>,
@@ -1341,7 +1343,7 @@ impl State {
         if let Some(next) = page.next_offset {
             self.ask_trace(next);
         } else {
-            self.trace = std::mem::take(&mut self.trace_loading).data;
+            self.trace = std::sync::Arc::new(std::mem::take(&mut self.trace_loading).data);
             if let Some(wanted) = self.trace_wanted.filter(|wanted| *wanted != page.revision.0) {
                 self.start_trace(wanted);
             }
@@ -1846,6 +1848,10 @@ impl Backend for RemoteBackend {
     }
 
     fn trace(&self) -> atomics_core::trace_feed::TraceData {
+        (*self.state.borrow().trace).clone()
+    }
+
+    fn shared_trace(&self) -> std::sync::Arc<atomics_core::trace_feed::TraceData> {
         self.state.borrow().trace.clone()
     }
 
