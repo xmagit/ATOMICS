@@ -1624,10 +1624,10 @@ fn acquire_terminal(client: &mut crate::protocol::tests::TestClient, target: &st
 }
 
 #[test]
-fn codex_pickers_accept_remote_and_ctl_keys_but_a_partial_permission_request_does_not() {
-    use atomics_core::wire::{Envelope, ErrorCode, Message};
+fn codex_pickers_accept_remote_and_ctl_keys_and_a_partial_permission_request_only_the_users() {
+    use atomics_core::wire::{Envelope, Message};
     with_state(
-        "app::host_tests::codex_pickers_accept_remote_and_ctl_keys_but_a_partial_permission_request_does_not",
+        "app::host_tests::codex_pickers_accept_remote_and_ctl_keys_and_a_partial_permission_request_only_the_users",
         |mut state, _| {
             state.config.remote.enabled = true;
             let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../atomics-core/tests/fixtures");
@@ -1699,14 +1699,20 @@ fn codex_pickers_accept_remote_and_ctl_keys_but_a_partial_permission_request_doe
                         });
                     }
                 } else {
-                    let refused = loop {
+                    // A permission request the screen cannot show whole takes the user's keys, never an agent's.
+                    client.send(&Envelope::new(Message::Ping { nonce: Some(remote.clone()) }));
+                    loop {
                         let message = client.next().unwrap();
-                        if message.request_id.as_deref() == Some(remote.as_str()) {
-                            break message.message;
+                        assert_ne!(message.request_id.as_deref(), Some(remote.as_str()), "{:?}", message.message);
+                        if matches!(&message.message, Message::Pong { nonce } if nonce.as_deref() == Some(remote.as_str()))
+                        {
+                            break;
                         }
-                    };
-                    assert!(matches!(refused, Message::Error { code: ErrorCode::Rejected, message }
-                        if message == atomics_core::approvals::INCOMPLETE_MENU));
+                    }
+                    eventually(&host, |state| {
+                        let worker = &state.sessions[state.find(&remote).unwrap()];
+                        worker.terminal.as_ref().unwrap().screen_text(60).contains("Keys: 1b")
+                    });
                     let ControlOutcome::Done(reply) = reply.recv_timeout(Duration::from_secs(5)).unwrap() else {
                         panic!("expected ctl to refuse the key");
                     };
@@ -1718,11 +1724,11 @@ fn codex_pickers_accept_remote_and_ctl_keys_but_a_partial_permission_request_doe
 }
 
 #[test]
-fn paired_native_host_keys_answer_agent_and_chief_permission_menus() {
+fn every_controllers_keys_answer_agent_and_chief_permission_menus() {
     use crate::protocol::tests::TestClient;
-    use atomics_core::wire::{Envelope, ErrorCode, Message};
+    use atomics_core::wire::{Envelope, Message};
 
-    with_state("app::host_tests::paired_native_host_keys_answer_agent_and_chief_permission_menus", |mut state, _| {
+    with_state("app::host_tests::every_controllers_keys_answer_agent_and_chief_permission_menus", |mut state, _| {
         let origin = "https://client.example";
         state.config.remote.enabled = true;
         state.config.remote.allowed_origins = vec![origin.into()];
@@ -1754,7 +1760,7 @@ fn paired_native_host_keys_answer_agent_and_chief_permission_menus() {
         }
         let host = state.into_host();
         let token = grant_phone(&host);
-        let (_, tablet) = host.state().remote.clients.as_ref().unwrap().pair("Tablet").unwrap();
+        let (_, tablet) = host.state().remote.clients.as_ref().unwrap().pair_without_host("Tablet").unwrap();
         let connect = |token: &str, origin| {
             let mut client = TestClient::try_connect(host.protocol_addr().unwrap(), Some(token), origin, true).unwrap();
             client.hello();
@@ -1788,19 +1794,16 @@ fn paired_native_host_keys_answer_agent_and_chief_permission_menus() {
                 }
             }
         };
-        for (id, _, _, key, hex) in menus {
-            for restricted in [&mut local, &mut ungranted, &mut browser] {
-                assert!(matches!(
-                    type_key(restricted, id, key),
-                    Some(Message::Error { code: ErrorCode::Rejected, .. })
-                ));
-            }
-            assert_eq!(type_key(&mut native, id, key), None);
+        // Every controller is the user: this desk, a tablet without the host grant, a phone's browser and a
+        // paired window each answer a menu with their keys.
+        let mut clients = [&mut local, &mut ungranted, &mut browser, &mut native];
+        for ((id, _, _, key, hex), client) in menus.into_iter().zip(clients.iter_mut()) {
+            assert_eq!(type_key(client, id, key), None, "{id}: the menu takes the user's keys");
             eventually(&host, |state| {
                 let terminal = state.sessions[state.find(id).unwrap()].terminal.as_ref().unwrap();
                 terminal.screen_text(60).contains(&format!("Keys: {hex}")) && !terminal.permission_pending()
             });
-            assert_eq!(type_key(&mut local, id, "x"), None, "ordinary typing resumes after the menu closes");
+            assert_eq!(type_key(client, id, "x"), None, "ordinary typing resumes after the menu closes");
         }
     });
 }
@@ -1825,7 +1828,7 @@ fn bare_agents_require_the_paired_controllers_host_grant() {
         super::tests::wait_started(&mut state, &worker);
         let host = state.into_host();
         let token = grant_phone(&host);
-        let (_, tablet) = host.state().remote.clients.as_ref().unwrap().pair("Tablet").unwrap();
+        let (_, tablet) = host.state().remote.clients.as_ref().unwrap().pair_without_host("Tablet").unwrap();
         let phone = |token: &str| {
             let mut client = TestClient::connect(host.protocol_addr().unwrap(), token);
             client.hello();
@@ -2950,7 +2953,7 @@ fn remote_host_commands_wait_for_a_decision_at_the_desk() {
     with_state("app::host_tests::remote_host_commands_wait_for_a_decision_at_the_desk", |mut state, _| {
         let clients = Arc::new(PairedClients::open(paths::atomics_home().join("clients.json")).unwrap());
         state.remote.clients = Some(clients.clone());
-        let (_, token) = clients.pair("Phone").unwrap();
+        let (_, token) = clients.pair_without_host("Phone").unwrap();
         let device = clients.find(&token).unwrap();
         let grant = HostAction::GrantDeviceHost { id: device.id.clone() };
         let host = |op: &str, action| Command::HostCommand(HostCommand { op: op.into(), action });

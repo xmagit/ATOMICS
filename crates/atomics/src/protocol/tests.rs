@@ -571,8 +571,8 @@ fn a_paired_client_gets_in_with_its_own_token() {
 fn ticket_lookup_is_negotiated_only_for_the_named_native_pairing() {
     let dir = tempfile::tempdir().unwrap();
     let clients = Arc::new(super::clients::PairedClients::open(dir.path().join("clients.json")).unwrap());
-    let (_, allowed) = clients.pair("owner").unwrap();
-    let (_, other) = clients.pair("other").unwrap();
+    let (_, allowed) = clients.pair_without_host("owner").unwrap();
+    let (_, other) = clients.pair_without_host("other").unwrap();
     let mut cfg = config();
     cfg.headless = true;
     cfg.session.ticket_read_clients.push(clients.find(&allowed).unwrap().id);

@@ -36,7 +36,7 @@ pub struct Client {
     /// Shown to other clients as the holder: a paired device's name, else the `client_id` it
     /// said hello with.
     pub label: Arc<str>,
-    /// A paired native controller with the Host grant can answer menus with its keyboard.
+    /// A controller (a window, tablet or phone) answers terminal and permission menus with its keyboard.
     pub desktop_keys: bool,
 }
 

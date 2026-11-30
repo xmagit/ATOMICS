@@ -8,7 +8,9 @@
 //! The answer carries the token once. The host keeps a SHA-256 digest of it in
 //! `paired-clients.json` (mode 0600), never the token; pairing a name again replaces its token, and
 //! `unpair_client` forgets it. A paired client is a controller, and its name is the lease holder
-//! other clients see.
+//! other clients see. It also holds the host grant from the start: only someone who could already
+//! run a client on this machine can pair it, so it is the user at their own desk and answers every
+//! terminal and permission menu with its keyboard, as a window on the host does.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -95,7 +97,21 @@ impl PairedClients {
         let paired_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut clients = self.lock();
         let mut next: Vec<Paired> = clients.iter().filter(|c| c.name != name).cloned().collect();
-        next.push(Paired { name: name.clone(), digest: digest_of(&token), paired_at, host: false });
+        next.push(Paired { name: name.clone(), digest: digest_of(&token), paired_at, host: true });
+        write(&self.path, &next)?;
+        *clients = next;
+        Ok((name, token))
+    }
+
+    /// A client paired without the host grant, as pairings made before it came with pairing are.
+    #[cfg(test)]
+    pub fn pair_without_host(&self, name: &str) -> io::Result<(String, String)> {
+        let (name, token) = self.pair(name)?;
+        let mut clients = self.lock();
+        let mut next = clients.clone();
+        if let Some(client) = next.iter_mut().find(|client| client.name == name) {
+            client.host = false;
+        }
         write(&self.path, &next)?;
         *clients = next;
         Ok((name, token))
@@ -226,6 +242,16 @@ mod tests {
         assert!(PairedClients::open(path.clone()).unwrap().find("token").unwrap().host);
         std::fs::write(&path, record("short").to_string()).unwrap();
         assert!(PairedClients::open(path).is_err());
+    }
+
+    #[test]
+    fn a_newly_paired_client_holds_the_host_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clients.json");
+        let clients = PairedClients::open(path.clone()).unwrap();
+        let (_, token) = clients.pair("ATOMICS on a Mac").unwrap();
+        assert!(clients.find(&token).unwrap().host, "the user's own window answers menus with its keyboard");
+        assert!(PairedClients::open(path).unwrap().find(&token).unwrap().host, "and keeps the grant across restarts");
     }
 
     #[test]

@@ -375,7 +375,9 @@ fn run(out: &mut Out<'_>, peer: &Peer, shared: &Shared) -> Ended {
         me: Client {
             id: CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1,
             label: peer.device.as_ref().map_or(client_id.as_str(), |device| device.name.as_str()).into(),
-            desktop_keys: peer.native && out.manages_host,
+            // Whoever holds a controller's connection is the user, at a desk or on a phone: they answer
+            // every terminal and permission menu with their keyboard. Viewers never type.
+            desktop_keys: role == Role::Controller,
         },
         told: HashMap::new(),
         refused_input: HashMap::new(),
