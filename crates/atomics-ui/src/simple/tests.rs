@@ -221,6 +221,28 @@ fn a_board_the_chief_plans_in_another_boards_conversation_shows_there_to_approve
 }
 
 #[test]
+fn a_preview_the_chief_reports_is_a_card_in_its_conversation() {
+    let cleaner = Cleaner::default();
+    let mut log = TraceLog::default();
+    log.ingest(&said("UserPromptSubmit", "prompt", "Where can I try it?", "now"), None, &cleaner, 1);
+    let report = HookEvent::from_payload(&serde_json::json!({
+        "hook_event_name": "PostToolUse", "session_id": "now", "tool_name": "mcp__atomics__atomics_report_preview",
+        "tool_use_id": "r", "tool_input": {"session": "web", "port": 3001, "path": "/signup", "label": "Sign up"},
+        "tool_response": {"content": [{"type": "text", "text": "ok"}]}
+    }))
+    .unwrap();
+    log.ingest(&report, None, &cleaner, 2);
+    let data = TraceData { entries: log.entries.into_iter().collect(), ..TraceData::default() };
+    assert_eq!(
+        conversation(&data),
+        [
+            Said::User("Where can I try it?".into()),
+            Said::Preview { port: 3001, path: "/signup".into(), label: "Sign up".into() },
+        ]
+    );
+}
+
+#[test]
 fn a_boards_decision_belongs_under_the_latest_change_the_chief_made_to_it() {
     let action = |title, plan: Option<&str>, failed| Said::Action {
         title,

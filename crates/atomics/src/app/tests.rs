@@ -876,6 +876,7 @@ fn permission_hooks_wake_waiters_and_accept_decisions(app: &mut Desktop<'_>, _ct
             .is_err()
     );
     assert!(CHIEF_ALLOWED_TOOLS.contains(&"mcp__atomics__atomics_approve"));
+    assert!(CHIEF_ALLOWED_TOOLS.contains(&"mcp__atomics__atomics_report_preview"), "reporting a preview asks nobody");
 }
 
 /// As in a smoke test: the chief decided about a request after it had been answered, and its decision,

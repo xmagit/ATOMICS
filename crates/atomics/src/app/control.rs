@@ -535,6 +535,38 @@ impl State {
                     })
                 }
             },
+            ControlRequest::ReportPreview { session, port, path, label } => match self.find(&session) {
+                None => missing(&session),
+                Some(index) => {
+                    let agent = &self.sessions[index];
+                    let offered = (agent.status != AgentStatus::Exited)
+                        .then(|| self.previews.list(&agent.id).into_iter().find(|preview| preview.port == port))
+                        .flatten();
+                    done(match offered {
+                        None => ControlResponse::error(format!(
+                            "{} offers no preview on port {port}: atomics_list shows each session's previews",
+                            agent.title
+                        )),
+                        Some(offered) => {
+                            let shown = atomics_core::preview::Preview {
+                                path: if path.is_empty() { offered.path.clone() } else { path },
+                                label: if label.is_empty() { offered.label.clone() } else { label },
+                                ..offered
+                            };
+                            match shown.validate() {
+                                Err(error) => ControlResponse::error(error),
+                                Ok(()) => ControlResponse::ok(json!({
+                                    "session": agent.id,
+                                    "title": shown.title(),
+                                    "port": port,
+                                    "path": shown.path,
+                                    "label": shown.label,
+                                })),
+                            }
+                        }
+                    })
+                }
+            },
             ControlRequest::Edit { session, path, line } => match self.find(&session) {
                 None => missing(&session),
                 Some(index) => {

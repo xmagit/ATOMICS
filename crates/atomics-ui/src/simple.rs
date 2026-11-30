@@ -1756,6 +1756,8 @@ pub enum Said {
         /// The board the action was on, where the trace or the request names it.
         plan: Option<String>,
     },
+    /// A page the chief pointed the user at with atomics_report_preview: its port, and the path and label it gave.
+    Preview { port: u16, path: String, label: String },
 }
 
 /// The chief's actions that can send an approved board back for approval: a task added or edited.
@@ -1839,6 +1841,18 @@ fn timed_for(trace: &atomics_core::trace_feed::TraceData, plan: Option<&str>) ->
                         plan.map_or(0, |p| p.tasks.len() + entry.omitted),
                     ),
                 ))
+            }
+            None if entry.phase == atomics_core::trace::TracePhase::Post
+                && entry.server == "atomics"
+                && entry.tool == "atomics_report_preview" =>
+            {
+                if entry.state != atomics_core::trace::TraceState::Ok {
+                    return None;
+                }
+                let args = serde_json::from_str::<serde_json::Value>(&entry.summary).ok()?;
+                let port = u16::try_from(args.get("port")?.as_u64()?).ok().filter(|port| *port > 0)?;
+                let text = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                Some((entry.at, Said::Preview { port, path: text("path"), label: text("label") }))
             }
             None if entry.phase == atomics_core::trace::TracePhase::Post && entry.server == "atomics" => {
                 let title = match entry.tool.as_str() {
@@ -3125,6 +3139,7 @@ fn transcript_item(ui: &mut egui::Ui, item: &Said, decide: bool, backend: &dyn B
             ui.add_space(10.0);
         }
         Said::Chief(text) => prose::reply(ui, text, &p),
+        Said::Preview { port, path, label } => preview_card(ui, *port, path, label, backend, client),
         Said::Action { title, request, error, failed, .. } => {
             let ink = look::Ink::of(&p);
             let args = serde_json::from_str::<serde_json::Value>(request).ok();
@@ -5206,44 +5221,95 @@ fn preview_pills(ui: &mut egui::Ui, session: &str, backend: &dyn Backend, client
         return;
     }
     let (primary, others) = previews.split_at(previews.partition_point(|p| !p.secondary));
-    let mut show = |ui: &mut egui::Ui, preview: &atomics_core::preview::Preview| {
-        use flow::PreviewAction;
-        let title = preview.title();
-        let status = backend.preview_status(Some(session), preview.port);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let label = match status {
-                Some(PreviewStatus::Waiting) => format!("{title} · Waiting"),
-                _ => title.clone(),
-            };
-            let room = (ui.available_width() - 146.0).max(45.0);
-            let text = RichText::new(label).font(font(12.5)).color(client.palette.foreground);
-            ui.add_sized(vec2(room.min(180.0), 32.0), egui::Label::new(text).truncate()).on_hover_text(&title);
-            if status == Some(PreviewStatus::Paused) {
-                if pill(ui, "Retry", false, client).on_hover_text(format!("Retry {title}")).clicked() {
-                    client.send(preview_command(session, preview.clone(), PreviewAction::Retry));
-                }
-            } else if status != Some(PreviewStatus::Waiting)
-                && can_open
-                && pill(ui, "Open", false, client).on_hover_text(format!("Open {title}")).clicked()
-            {
-                client.send(preview_command(session, preview.clone(), PreviewAction::Open));
-            }
-            if status.is_some() && pill(ui, "Stop", false, client).on_hover_text(format!("Stop {title}")).clicked() {
-                client.send(preview_command(session, preview.clone(), PreviewAction::Stop));
-            }
-        });
-    };
     for preview in primary {
-        show(ui, preview);
+        preview_row(ui, session, preview, can_open, backend, client);
     }
     if !others.is_empty() {
         ui.menu_button("Other ports", |ui| {
             for preview in others {
-                show(ui, preview);
+                preview_row(ui, session, preview, can_open, backend, client);
             }
         });
     }
+}
+
+/// One preview of a session: its title, and Open, Retry or Stop as its forward stands.
+fn preview_row(
+    ui: &mut egui::Ui,
+    session: &str,
+    preview: &atomics_core::preview::Preview,
+    can_open: bool,
+    backend: &dyn Backend,
+    client: &mut Client,
+) {
+    use flow::PreviewAction;
+    let title = preview.title();
+    let status = backend.preview_status(Some(session), preview.port);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let label = match status {
+            Some(PreviewStatus::Waiting) => format!("{title} · Waiting"),
+            _ => title.clone(),
+        };
+        let room = (ui.available_width() - 146.0).max(45.0);
+        let text = RichText::new(label).font(font(12.5)).color(client.palette.foreground);
+        ui.add_sized(vec2(room.min(180.0), 32.0), egui::Label::new(text).truncate()).on_hover_text(&title);
+        if status == Some(PreviewStatus::Paused) {
+            if pill(ui, "Retry", false, client).on_hover_text(format!("Retry {title}")).clicked() {
+                client.send(preview_command(session, preview.clone(), PreviewAction::Retry));
+            }
+        } else if status != Some(PreviewStatus::Waiting)
+            && can_open
+            && pill(ui, "Open", false, client).on_hover_text(format!("Open {title}")).clicked()
+        {
+            client.send(preview_command(session, preview.clone(), PreviewAction::Open));
+        }
+        if status.is_some() && pill(ui, "Stop", false, client).on_hover_text(format!("Stop {title}")).clicked() {
+            client.send(preview_command(session, preview.clone(), PreviewAction::Stop));
+        }
+    });
+}
+
+/// The live session that offers `port` now, and its preview there with the path and label a report gave.
+fn reported_preview(
+    backend: &dyn Backend,
+    port: u16,
+    path: &str,
+    label: &str,
+) -> Option<(SessionRow, atomics_core::preview::Preview)> {
+    backend.sessions().iter().filter(|row| row.status != AgentStatus::Exited).find_map(|row| {
+        let offered = backend.previews(Some(&row.id)).into_iter().find(|preview| preview.port == port)?;
+        let preview = atomics_core::preview::Preview {
+            path: if path.is_empty() { offered.path.clone() } else { path.to_owned() },
+            label: if label.is_empty() { offered.label.clone() } else { label.to_owned() },
+            ..offered
+        };
+        Some((row.clone(), preview))
+    })
+}
+
+/// A page the chief pointed the user at: Open reaches it through ATOMICS from any window, where a localhost link in a
+/// message would not. Its agent is the session that offers the port now; once none does, the card says so.
+fn preview_card(ui: &mut egui::Ui, port: u16, path: &str, label: &str, backend: &dyn Backend, client: &mut Client) {
+    let p = client.palette.clone();
+    let ink = look::Ink::of(&p);
+    let reported = reported_preview(backend, port, path, label);
+    look::card(&p).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        match &reported {
+            Some((row, preview)) => {
+                let caption = format!("Preview from {}", row.title);
+                ui.add(egui::Label::new(look::text(caption, look::SMALL, Weight::Medium, ink.secondary)).truncate());
+                preview_row(ui, &row.id, preview, backend.can_preview(), backend, client);
+            }
+            None => {
+                let shown = if label.is_empty() { format!("Port {port}") } else { label.to_owned() };
+                ui.label(look::text(shown, look::LABEL, Weight::Semibold, ink.primary));
+                ui.label(look::text("No agent serves it any more.", look::SMALL, Weight::Regular, ink.tertiary));
+            }
+        }
+    });
+    ui.add_space(10.0);
 }
 
 /// A session's previews as its row offers them.

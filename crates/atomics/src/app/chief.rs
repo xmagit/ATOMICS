@@ -387,6 +387,7 @@ pub(super) const CHIEF_ALLOWED_TOOLS: &[&str] = &[
     "mcp__atomics__atomics_send_review",
     "mcp__atomics__atomics_focus",
     "mcp__atomics__atomics_open",
+    "mcp__atomics__atomics_report_preview",
     "mcp__atomics__atomics_ticket_link",
     "mcp__atomics__atomics_ticket_sync",
     "mcp__atomics__atomics_ticket_comment",

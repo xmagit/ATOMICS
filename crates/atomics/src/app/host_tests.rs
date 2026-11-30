@@ -2857,6 +2857,35 @@ fn preview_declarations_publish_update_remove_and_end_without_frames() {
 }
 
 #[test]
+fn the_chief_reports_a_preview_an_agent_offers_and_no_other_port() {
+    with_state("app::host_tests::the_chief_reports_a_preview_an_agent_offers_and_no_other_port", |mut state, _| {
+        state.sessions = vec![session("worker", AgentKind::Generic, AgentStatus::Working, &state.launch_dir)];
+        let host = state.into_host();
+        command(&host, json!({"cmd":"preview","pane":"worker","port":3001,"path":"/","label":"Sign-up"}));
+        eventually(&host, |state| state.previews.list("worker").len() == 1);
+        let reported = command(&host, json!({"cmd":"report_preview","session":"worker","port":3001,"path":"/signup"}));
+        assert!(reported.ok, "{reported:?}");
+        assert_eq!(
+            reported.result,
+            json!({"session":"worker","title":"Sign-up · 3001","port":3001,"path":"/signup","label":"Sign-up"}),
+            "the report's path, the agent's own label"
+        );
+        let refused = |value: serde_json::Value| {
+            let ControlOutcome::Done(reply) =
+                host.command(serde_json::from_value(value).unwrap()).recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!("expected an answer")
+            };
+            assert!(!reply.ok);
+            reply.error.unwrap_or_default()
+        };
+        let other_port = refused(json!({"cmd":"report_preview","session":"worker","port":4000}));
+        assert!(other_port.contains("offers no preview on port 4000"), "{other_port}");
+        refused(json!({"cmd":"report_preview","session":"nobody","port":3001}));
+    });
+}
+
+#[test]
 fn machine_collects_for_the_desktop_and_subscribed_clients_without_frames() {
     with_state(
         "app::host_tests::machine_collects_for_the_desktop_and_subscribed_clients_without_frames",

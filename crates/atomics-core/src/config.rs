@@ -917,7 +917,7 @@ The plan notebook is on by default ([plan] notebook = false turns it off), and a
 
 ", scout_rules!(), "
 
-Keep briefs, notes and messages short: the user reads them on the board.");
+Keep briefs, notes and messages short: the user reads them on the board. To point the user at a page an agent serves, call atomics_report_preview: its card opens the page through ATOMICS from any window, while a localhost URL in your message may not reach the user's machine.");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

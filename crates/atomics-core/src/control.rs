@@ -259,6 +259,16 @@ pub enum ControlRequest {
         session: String,
         path: String,
     },
+    /// Show the user an agent's preview in the chief's conversation, as a card with Open. A URL in a message opens
+    /// nothing on a window whose host runs on another machine; Open reaches the agent's server from any window.
+    ReportPreview {
+        session: String,
+        port: u16,
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        label: String,
+    },
     /// Opens a file of the session's worktree in the editor, at a line.
     Edit {
         session: String,
