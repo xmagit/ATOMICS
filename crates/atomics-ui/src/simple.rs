@@ -1794,8 +1794,9 @@ fn timed_for(trace: &atomics_core::trace_feed::TraceData, plan: Option<&str>) ->
     let conversation = trace.entries.last().map(|entry| entry.session_id.clone());
     let original_chat = plan.and_then(|id| {
         trace.entries.iter().find_map(|e| {
-            (e.tool == "atomics_plan_set" && e.plan.as_ref()?.id.as_deref() == Some(id))
-                .then_some((e.chat_id.as_deref(), (e.at, e.seq)))
+            (e.tool == "atomics_plan_set"
+                && (e.plan.as_ref().and_then(|p| p.id.as_deref()) == Some(id) || e.plan_id.as_deref() == Some(id)))
+            .then_some((e.chat_id.as_deref(), (e.at, e.seq)))
         })
     });
     trace
@@ -1808,6 +1809,13 @@ fn timed_for(trace: &atomics_core::trace_feed::TraceData, plan: Option<&str>) ->
                     || (entry.plan_id.is_none()
                         && original_chat.is_some_and(|(chat, first_set)| {
                             chat.is_some() && chat == entry.chat_id.as_deref() && (entry.at, entry.seq) < first_set
+                        }))
+                    // A board the chief planned while talking in this one: its card shows here, to approve where it
+                    // was proposed, not only in the list of boards.
+                    || (entry.op == TraceOp::Plan
+                        && entry.tool == "atomics_plan_set"
+                        && original_chat.is_some_and(|(chat, first_set)| {
+                            chat.is_some() && chat == entry.chat_id.as_deref() && (entry.at, entry.seq) > first_set
                         }))
             }
             None => Some(&entry.session_id) == conversation.as_ref(),

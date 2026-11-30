@@ -188,6 +188,39 @@ fn the_conversation_is_the_chiefs_turns_and_plans_of_its_current_conversation() 
 }
 
 #[test]
+fn a_board_the_chief_plans_in_another_boards_conversation_shows_there_to_approve() {
+    let cleaner = Cleaner::default();
+    let mut log = TraceLog::default();
+    let set = |id: &str, tasks: usize| {
+        let tasks: Vec<_> = (0..tasks).map(|n| serde_json::json!({"id": format!("t{n}")})).collect();
+        HookEvent::from_payload(&serde_json::json!({
+            "hook_event_name": "PostToolUse", "session_id": "now", "tool_name": "mcp__atomics__atomics_plan_set",
+            "tool_use_id": format!("set-{id}"), "tool_input": {"goal": id, "tasks": tasks},
+            "tool_response": {"content": [{"type": "text", "text": "ok"}]}
+        }))
+        .unwrap()
+    };
+    log.ingest_for_plan(&set("first", 2), None, &cleaner, 1, Some("first"));
+    let asked = said("UserPromptSubmit", "prompt", "[Plan first]\nAlso check the invoices", "now");
+    log.ingest_for_plan(&asked, None, &cleaner, 2, Some("first"));
+    log.ingest_for_plan(&set("second", 3), None, &cleaner, 3, Some("second"));
+    let mut data = TraceData { entries: log.entries.into_iter().collect(), ..TraceData::default() };
+    for entry in &mut data.entries {
+        entry.chat_id = Some("chat-1".into());
+    }
+    let board = |data: &TraceData| timed_for(data, Some("first")).into_iter().map(|(_, said)| said).collect::<Vec<_>>();
+    let shown = board(&data);
+    assert!(
+        shown.contains(&Said::Planned(Some("second".into()), 3)),
+        "the proposal shows where it was made: {shown:?}"
+    );
+
+    // A board planned in another chat is that chat's.
+    data.entries.last_mut().unwrap().chat_id = Some("chat-2".into());
+    assert!(!board(&data).iter().any(|said| matches!(said, Said::Planned(Some(id), _) if id == "second")));
+}
+
+#[test]
 fn a_boards_decision_belongs_under_the_latest_change_the_chief_made_to_it() {
     let action = |title, plan: Option<&str>, failed| Said::Action {
         title,
