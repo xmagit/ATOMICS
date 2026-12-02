@@ -1445,6 +1445,85 @@ fn chief_restart_resumes_the_same_provider_with_an_unavailable_keychain() {
 }
 
 #[test]
+fn chief_restart_preserves_each_threads_provider_model_and_conversation() {
+    with_app(
+        "app::chief_provider_tests::chief_restart_preserves_each_threads_provider_model_and_conversation",
+        |app, _| assert_chief_recovery_keeps_choices(app.runtime, false),
+    );
+}
+
+#[test]
+fn chief_crash_recovery_preserves_each_threads_provider_model_and_conversation() {
+    with_app(
+        "app::chief_provider_tests::chief_crash_recovery_preserves_each_threads_provider_model_and_conversation",
+        |app, _| assert_chief_recovery_keeps_choices(app.runtime, true),
+    );
+}
+
+fn assert_chief_recovery_keeps_choices(state: &mut State, unplanned: bool) {
+    use atomics_core::store::{RestartState, Running, Store};
+
+    install_socket_chief(state, ChiefAgent::Codex, &["gpt-6.2-astra"]);
+    install_socket_chief(state, ChiefAgent::Claude, &["claude-fable-5-2", "claude-opus-5-5"]);
+    state.config.chief = toml::from_str("agent='claude'\nmodel='claude-fable-5-2'").unwrap();
+    state.config.chief.command = state.config.agent("claude").unwrap().command.clone();
+    state.config.chief.cwd = Some(state.launch_dir.to_string_lossy().into_owned());
+    persist_config(state);
+
+    // Both a different provider and a different model of the default provider must survive.
+    let chiefs = [
+        ("chat-0123456789abcdef0123456789abcdef", "astra-pane", ChiefAgent::Codex, "gpt-6.2-astra", "astra-root"),
+        ("chat-fedcba9876543210fedcba9876543210", "opus-pane", ChiefAgent::Claude, "claude-opus-5-5", "opus-root"),
+    ];
+    let records = chiefs
+        .iter()
+        .map(|&(thread, pane, agent, model, root)| {
+            let kind = if agent == ChiefAgent::Codex { AgentKind::Generic } else { AgentKind::Claude };
+            let mut prior = session(pane, kind, AgentStatus::Idle, &state.launch_dir);
+            prior.chief = true;
+            prior.thread = thread.into();
+            prior.agent = agent.name().into();
+            state
+                .store
+                .chief_threads
+                .insert(thread.into(), (ChiefSelection { agent, model: Some(model.into()) }, root.into()));
+            state.session_record(&prior, root.into(), None)
+        })
+        .collect();
+    if unplanned {
+        state.store.running = Some(Running { version: "before-crash".into(), sessions: records });
+    } else {
+        state.store.restart = Some(RestartState { sessions: records, ..Default::default() });
+    }
+    state.store.save(&paths::store_file()).unwrap();
+    state.store = Store::load(&paths::store_file());
+    state.adopt_running();
+    state.restore_restart();
+
+    for (thread, pane, agent, model, root) in chiefs {
+        let launch = fixture_launch(state, pane);
+        let args = launch["args"].as_array().unwrap();
+        let resume = if agent == ChiefAgent::Codex { "resume" } else { "--resume" };
+        assert!(args.windows(2).any(|pair| pair == [resume, root]), "must resume {root}: {args:?}");
+        assert!(args.windows(2).any(|pair| pair == ["--model", model]), "must keep {model}: {args:?}");
+        let choice = ChiefSelection { agent, model: Some(model.into()) };
+        let restored = &state.sessions[state.chief_of(thread).expect("the thread's chief was restored")];
+        assert_eq!(restored.id, pane);
+        assert_eq!(restored.chief_selection.as_ref(), Some(&choice));
+        fixture_read(&fixture_send(
+            state,
+            pane,
+            "resume",
+            json!({"hook_event_name":"SessionStart", "source":"resume", "session_id":root}),
+        ));
+        state.runtime_tick();
+        assert_eq!(state.store.chief_threads[thread], (choice, root.into()));
+    }
+    assert_eq!(state.sessions.iter().filter(|s| s.chief).count(), chiefs.len());
+    assert_eq!(state.preferred_chief().model.as_deref(), Some("claude-fable-5-2"));
+}
+
+#[test]
 fn a_new_plan_or_chat_with_fresh_context_starts_the_chief_picked_for_it() {
     with_app(
         "app::chief_provider_tests::a_new_plan_or_chat_with_fresh_context_starts_the_chief_picked_for_it",
