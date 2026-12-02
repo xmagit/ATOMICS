@@ -8869,6 +8869,31 @@ fn new_plan_dialog_starts_in_the_chosen_project_and_new_chat_needs_no_project() 
 }
 
 #[test]
+fn a_long_paste_fills_the_window_with_the_new_plan_field_and_keeps_the_dialog_on_screen() {
+    let paste: String = (1..=200).map(|n| format!("Step {n} of a long pasted brief\n")).collect();
+    // A short laptop window as well as the wide one: where the dialog grew past the window first.
+    for size in [WIDE, (1280.0, 640.0)] {
+        let (ctx, mut world, mut client, mut view) = simple_live();
+        click_on(&ctx, &mut world, &mut client, &mut view, size, "New plan");
+        drawn(&ctx, &mut world, &mut client, &mut view, size, vec![egui::Event::Paste(paste.clone())]);
+        let shown = settled(&ctx, &mut world, &mut client, &mut view, size);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
+        let rect = |label: &str| {
+            let rect = shown.iter().rev().find(|(text, _)| text == label).map(|(_, r)| *r);
+            let rect = rect.unwrap_or_else(|| panic!("{label} is not drawn at {size:?}: {shown:?}"));
+            assert!(screen.contains_rect(rect), "{label} is off the {size:?} window: {rect:?}");
+            rect
+        };
+        let (top, bottom) = (rect("Project or workspace"), rect("Start plan"));
+        rect("Cancel");
+        assert!(
+            top.top() < size.1 * 0.15 && bottom.bottom() > size.1 * 0.85,
+            "the field leaves the window unused at {size:?}: {top:?} to {bottom:?}"
+        );
+    }
+}
+
+#[test]
 fn new_plan_in_fullscreen_returns_from_history_to_an_empty_composer() {
     let (ctx, mut world, mut client, mut view) = simple_live();
     client.simple.chat_focus = true;

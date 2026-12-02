@@ -67,6 +67,16 @@ fn scout_box(ui: &mut egui::Ui, scout: &mut bool, p: &crate::theme::Palette) -> 
     response
 }
 
+/// The room the New plan dialog leaves above and below itself when its field has grown to fill the window.
+const DIALOG_MARGIN: f32 = 24.0;
+/// The New plan dialog's padding inside its frame.
+const DIALOG_PADDING: i8 = 22;
+/// The plan field never gets shorter than this, however little room the window has.
+const FIELD_MIN: f32 = 80.0;
+/// The room the Scout box, the chief picker and the buttons take under the plan field, until the dialog has measured
+/// it.
+const BELOW_GUESS: f32 = 160.0;
+
 fn name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
@@ -75,11 +85,20 @@ pub(super) fn draw(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client
     let Some(mut draft) = client.simple.plan_dialog.take() else { return };
     let palette = client.palette.clone();
     let ctx = ui.ctx();
-    let frame = super::look::dialog(ui, &palette).inner_margin(22);
+    let frame = super::look::dialog(ui, &palette).inner_margin(DIALOG_PADDING);
     let mut cancel = false;
+    // The field grows with what is pasted into it until the whole dialog is as tall as the window, less a margin, and
+    // only then scrolls. What sits below the field, as last frame measured it, keeps its room under the field.
+    let below_key = egui::Id::NULL.with("simple-new-plan-below");
+    let below = ctx.data(|data| data.get_temp::<f32>(below_key)).unwrap_or(BELOW_GUESS);
+    let mut below_now = None;
     let modal = egui::Modal::new(egui::Id::NULL.with("simple-new-plan")).frame(frame).show(ctx, |ui| {
         super::interface_type(ui);
         ui.set_width((ctx.content_rect().width() - 70.0).clamp(1.0, 420.0));
+        // The dialog's own room is only as tall as it was last frame: it gets the window's instead.
+        ui.set_max_height(
+            (ctx.content_rect().height() - 2.0 * DIALOG_MARGIN - 2.0 * f32::from(DIALOG_PADDING)).max(FIELD_MIN),
+        );
         ui.heading("New plan");
         ui.add_space(12.0);
         if draft.browse {
@@ -199,13 +218,22 @@ pub(super) fn draw(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client
                 });
                 before != i.events.len()
             });
-        let edit = ui.add(
-            egui::TextEdit::multiline(&mut draft.prompt)
-                .id(id)
-                .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
-                .desired_rows(4)
-                .desired_width(f32::INFINITY),
-        );
+        // A paste longer than the window scrolls inside the field: the dialog keeps its buttons on screen.
+        let edit = egui::ScrollArea::vertical()
+            .id_salt("new-plan-prompt")
+            .auto_shrink([false, true])
+            .max_height((ui.available_height() - below).max(FIELD_MIN))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut draft.prompt)
+                        .id(id)
+                        .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                )
+            })
+            .inner;
+        let field_bottom = ui.cursor().top();
         let edit = edit.accessible_name("Plan instructions");
         crate::touch::opens_keyboard(ui, &edit);
         // The host may say whether it takes the board's scout only after the dialog opened.
@@ -232,7 +260,10 @@ pub(super) fn draw(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client
             super::fresh_context(ui, &mut draft.fresh, going_on.as_ref(), &palette, picker);
         }
         ui.add_space(12.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // One row of buttons: a right-to-left layout on its own would centre them in all the height the dialog has.
+        let button = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+        let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y.max(button));
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let action = Command::Manage(HostAction::StartPlan {
                 fresh: draft.fresh,
                 chief: draft.chief.clone().filter(|_| draft.fresh && backend.chief_choice()),
@@ -252,7 +283,11 @@ pub(super) fn draw(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client
             }
             cancel = ui.button("Cancel").clicked();
         });
+        below_now = Some(ui.min_rect().bottom() - field_bottom);
     });
+    if let Some(below_now) = below_now {
+        ctx.data_mut(|data| data.insert_temp(below_key, below_now));
+    }
     // egui centres the dialog on the size it had last frame: one that grew or shrank (a new line in the prompt, the
     // Scout box or the chief picker arriving) is laid out again before it is shown, not drawn off centre for a frame.
     let size = modal.response.rect.size();
