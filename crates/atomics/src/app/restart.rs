@@ -452,7 +452,9 @@ impl State {
         let brief = self.cli_task_brief(record);
         let handoff = self.restart_event.is_some();
         let selection = (self.active.clone(), self.diff_root.clone(), self.focus_terminal.clone());
-        let selected = self.preferred_chief();
+        // A plan or chat keeps its own provider and model through recovery, just as when its
+        // resting chief is started again. The workspace default belongs only to its own thread.
+        let selected = self.thread_start(&record.thread).0;
         let previous = ChiefAgent::from_name(&record.agent).unwrap_or(ChiefAgent::Claude);
         let different_chief = record.chief && previous != selected.agent;
         let args = if record.chief { self.chief_arguments(&selected) } else { Vec::new() };
