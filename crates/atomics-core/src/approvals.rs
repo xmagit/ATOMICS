@@ -391,8 +391,22 @@ fn composer_text(line: &str) -> Option<&str> {
         .or_else(|| line.trim_start().starts_with('│').then(|| text.strip_prefix('→')).flatten())
 }
 
+/// FreeHand's selection menus (trust, sign-in, pickers) end with this footer and mark the focused row with `❯`,
+/// which would otherwise read as a composer.
+fn freehand_menu(screen: &str) -> bool {
+    screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| line.starts_with("↑↓ move · enter select") && line.ends_with("esc cancel"))
+}
+
 /// A numbered selection or an approval menu is open in place of the composer.
 pub fn menu_visible(screen: &str) -> bool {
+    if freehand_menu(screen) {
+        return true;
+    }
     if let Some(prompt) = screen.lines().rev().find_map(composer_text)
         && !prompt
             .trim()
@@ -613,7 +627,8 @@ pub fn first_run_hint(screen: &str) -> Option<&'static str> {
     }
     let tail = screen_tail(screen);
     // An ordinary composer below an answer means these are transcript lines, not a setup menu.
-    if let Some(prompt) = tail.lines().rev().find_map(composer_text)
+    if !freehand_menu(tail)
+        && let Some(prompt) = tail.lines().rev().find_map(composer_text)
         && !prompt.trim().split_once('.').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
     {
         return None;
@@ -636,7 +651,9 @@ pub fn first_run_hint(screen: &str) -> Option<&'static str> {
             | "sign in with chatgpt to use codex as part of your paid plan"
             | "sign in to continue"
             | "select login method"
-            | "select a login method" => return Some("needs sign-in"),
+            | "select a login method"
+            // FreeHand 0.1.5 with nothing to sign requests with.
+            | "set up freehand" => return Some("needs sign-in"),
             // Cursor's workspace trust, and Copilot's folder trust. Copilot asks Claude's question ("do you trust the
             // files in this folder?"), which stays a first-run screen below; its title and its remember choice
             // tell the two apart.
@@ -1905,6 +1922,36 @@ mod tests {
         {
             assert!(!first_run_prompt(screen), "{screen}");
         }
+    }
+
+    /// FreeHand 0.1.5's first start in a folder, and its sign-in menu, as its terminal shows them.
+    #[test]
+    fn freehand_trust_and_sign_in_screens_are_first_run_prompts() {
+        let trust = " Do you trust the files in this folder?
+ /repos/app-task
+ Either way, commands run with your permissions: Freehand has no sandbox. Use a container for code you do not
+ trust.
+
+ ❯ Yes, I trust this folder  its AGENTS.md and project skills are loaded
+   No                        its AGENTS.md and project skills are left out
+
+ ↑↓ move · enter select · esc cancel";
+        assert_eq!(first_run_hint(trust), Some("first-run setup"));
+        assert!(first_run_prompt(trust));
+        assert!(menu_visible(trust) && first_run_menu_visible(trust), "a FreeHand menu holds typed messages");
+        let answered = format!("{trust}\n\n Fix the parser\n\n ❯ \n gpt-6-astra · high · 3% context");
+        assert!(!menu_visible(&answered));
+        let sign_in = " Set up Freehand
+ Nothing to sign requests with yet. Pick how the model is reached; /login brings this list back.
+
+ ❯ Continue with ChatGPT
+     your Plus or Pro plan; opens the browser
+   Paste an OpenAI API key
+     kept in auth.json, never shown
+
+ ↑↓ move · enter select · esc cancel";
+        assert_eq!(first_run_hint(sign_in), Some("needs sign-in"));
+        assert!(first_run_prompt(sign_in));
     }
 
     #[test]

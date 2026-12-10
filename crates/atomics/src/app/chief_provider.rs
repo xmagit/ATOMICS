@@ -223,6 +223,7 @@ impl State {
                     }
                     _ if row.auth == ChiefAuth::SignedOut => Some(match agent {
                         ChiefAgent::Codex => "Sign in with codex login".into(),
+                        ChiefAgent::Freehand => "Sign in with freehand login".into(),
                         _ => format!("Sign in with {}", agent.name()),
                     }),
                     _ => row.unavailable_reason,
@@ -1041,6 +1042,8 @@ impl State {
                         ChiefAgent::Claude => &["auth", "status", "--json"],
                         ChiefAgent::Codex => &["login", "status"],
                         ChiefAgent::Opencode => &["auth", "list"],
+                        // Offline; it exits 0 when a ChatGPT sign-in or an API key is there. Only the code is read.
+                        ChiefAgent::Freehand => &["status"],
                         _ => return row,
                     };
                     if let Some((code, output)) = probe(&program, args, &path) {
@@ -1070,6 +1073,8 @@ impl State {
                                 });
                                 if stored { ChiefAuth::SignedIn } else { ChiefAuth::Unknown }
                             }
+                            ChiefAgent::Freehand if code == 0 => ChiefAuth::SignedIn,
+                            ChiefAgent::Freehand if code == 1 => ChiefAuth::SignedOut,
                             _ => ChiefAuth::Unknown,
                         };
                     }

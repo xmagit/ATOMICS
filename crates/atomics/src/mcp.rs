@@ -396,7 +396,7 @@ fn thread_tools() -> Value {
         "type": "object",
         "description": "The new chief's provider and model, as the model menu lists them; leave model out for the provider's default",
         "properties": {
-            "agent": { "type": "string", "enum": ["claude", "codex", "copilot", "cursor", "opencode"] },
+            "agent": { "type": "string", "enum": ["claude", "codex", "copilot", "cursor", "opencode", "freehand"] },
             "model": { "type": "string" }
         },
         "required": ["agent"],

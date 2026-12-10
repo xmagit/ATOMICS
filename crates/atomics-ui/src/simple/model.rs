@@ -12,6 +12,7 @@ pub(crate) fn provider(agent: ChiefAgent) -> &'static str {
         ChiefAgent::Copilot => "Copilot CLI",
         ChiefAgent::Cursor => "Cursor CLI",
         ChiefAgent::Opencode => "OpenCode",
+        ChiefAgent::Freehand => "FreeHand",
     }
 }
 

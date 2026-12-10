@@ -505,7 +505,7 @@ startup_keys = [":theme base16_transparent\r"]
 
 [chief]
 # The chief agent (cmd+o), floating or docked beside the agents.
-# agent = "claude"          # also "codex", "copilot" or "cursor"
+# agent = "claude"          # also "codex", "copilot", "cursor" or "freehand"
 prefer = ["codex", "claude"] # task agents, most preferred first
 min_left_percent = {}        # quota left per provider, e.g. { codex = 10, claude = 20 }; warns only
 heartbeat_secs = 300         # fleet checks, delivered through atomics_wait
@@ -936,6 +936,7 @@ pub enum ChiefAgent {
     Copilot,
     Cursor,
     Opencode,
+    Freehand,
 }
 
 /// The Claude models a chief is offered, newest first. The one place to update when Claude ships others; a model the
@@ -943,7 +944,7 @@ pub enum ChiefAgent {
 pub const CLAUDE_MODELS: &[&str] = &["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
 
 impl ChiefAgent {
-    pub const ALL: [Self; 5] = [Self::Claude, Self::Codex, Self::Copilot, Self::Cursor, Self::Opencode];
+    pub const ALL: [Self; 6] = [Self::Claude, Self::Codex, Self::Copilot, Self::Cursor, Self::Opencode, Self::Freehand];
 
     /// The model a chief of this provider starts with when nothing names one, and the one a picker preselects for it.
     pub fn default_model(self) -> Option<&'static str> {
@@ -963,6 +964,7 @@ impl ChiefAgent {
             Self::Copilot => "copilot",
             Self::Cursor => "cursor",
             Self::Opencode => "opencode",
+            Self::Freehand => "freehand",
         }
     }
 
@@ -970,8 +972,10 @@ impl ChiefAgent {
         Self::ALL.into_iter().find(|provider| provider.name() == name)
     }
 
+    /// Whether ATOMICS can type messages and wakes into this chief. FreeHand has no hooks, but no permission prompt
+    /// either: Enter in its input always sends a message, queued for the model's next step while it works.
     pub fn has_chief_hooks(self) -> bool {
-        matches!(self, Self::Claude | Self::Codex | Self::Copilot | Self::Cursor)
+        matches!(self, Self::Claude | Self::Codex | Self::Copilot | Self::Cursor | Self::Freehand)
     }
 
     /// Providers that support live model switching, transcript handoff, and disabling native
@@ -987,17 +991,19 @@ impl ChiefAgent {
             Self::Codex => Some("codex"),
             Self::Copilot => Some("copilot"),
             Self::Cursor => Some("cursor"),
-            Self::Opencode => None,
+            Self::Opencode | Self::Freehand => None,
         }
     }
 
     /// `(default_secs, max_secs)` for blocking chief MCP calls (`atomics_wait`, `plan_dispatch`).
     /// Claude and Codex allow 120 s; Copilot CLI 1.0.114 measured >105 s (stays inside 100 s);
     /// Cursor CLI's MCP SDK defaults to 60 s (measured: 50 s ok, 65 s times out).
+    /// FreeHand reaches MCP through its bash tool with `freehand mcp call`, whose `--timeout` defaults to 120 s, as
+    /// does the bash tool's own `bash_timeout_s` (FreeHand 0.1.5 source): the shared 100 s cap stays under both.
     pub fn wait_limits(self) -> (u64, u64) {
         match self {
             Self::Cursor => (crate::control::CURSOR_DEFAULT_WAIT_SECS, crate::control::CURSOR_MAX_WAIT_SECS),
-            Self::Claude | Self::Codex | Self::Copilot | Self::Opencode => {
+            Self::Claude | Self::Codex | Self::Copilot | Self::Opencode | Self::Freehand => {
                 (crate::control::DEFAULT_WAIT_SECS, crate::control::MAX_WAIT_SECS)
             }
         }
@@ -1543,6 +1549,10 @@ impl AgentConfig {
         self.program_name() == Some("copilot")
     }
 
+    pub fn is_freehand(&self) -> bool {
+        self.program_name() == Some("freehand")
+    }
+
     /// Cursor CLI installs as `cursor-agent` and `agent`. Any other tool can be called `agent` too, so that name
     /// counts only for a profile that names Cursor, such as the documented `name = "cursor"`.
     pub fn is_cursor(&self) -> bool {
@@ -1760,6 +1770,43 @@ mod tests {
         assert!(!profile("helper", "agent").is_cursor());
         assert_eq!(profile("helper", "agent").usage_provider(), None);
         assert_eq!(profile("cursor", "agent").usage_provider(), Some("cursor"));
+    }
+
+    #[test]
+    fn freehand_is_a_provider_without_a_default_model_or_usage_and_its_agents_are_found_by_program() {
+        assert_eq!(ChiefAgent::from_name("freehand"), Some(ChiefAgent::Freehand));
+        for provider in ChiefAgent::ALL {
+            assert_eq!(ChiefAgent::from_name(provider.name()), Some(provider));
+        }
+        assert_eq!(ChiefAgent::Freehand.default_model(), None, "FreeHand picks its own model");
+        assert_eq!(ChiefAgent::Freehand.usage_provider(), None);
+        assert!(ChiefAgent::Freehand.has_chief_hooks(), "messages and wakes are typed into it");
+        assert!(!ChiefAgent::Freehand.supports_live_chief_switch());
+        assert!(ChiefAgent::Freehand.wait_limits().1 < 120, "under `freehand mcp call` and bash's 120 s");
+        let config: Config = toml::from_str(
+            "[chief]\nagent = 'freehand'\nmodel = 'gpt-6-astra'\n\n[[agents]]\nname = 'freehand'\ncommand = ['freehand']\nisolation = 'bare'\n",
+        )
+        .unwrap();
+        assert_eq!(config.chief.agent, ChiefAgent::Freehand);
+        assert_eq!(config.chief.launch_args(), ["--model", "gpt-6-astra"]);
+        let agent = config.agent("freehand").unwrap();
+        assert!(agent.is_freehand() && !agent.is_codex());
+        assert_eq!(agent.isolation, Some(crate::isolation::IsolationMode::Bare));
+        assert_eq!(agent.usage_provider(), None);
+        let profile = |name: &str, command: &[&str], kind| AgentConfig {
+            name: name.into(),
+            command: command.iter().map(|c| c.to_string()).collect(),
+            kind,
+            busy_text: None,
+            isolation: None,
+        };
+        assert!(
+            profile("fh-astra", &["/home/alice/.local/bin/freehand", "--effort", "xhigh"], AgentKind::Generic)
+                .is_freehand()
+        );
+        assert!(!profile("freehand", &["freehand"], AgentKind::Shell).is_freehand());
+        assert!(!profile("freehand", &["freehand-wrapper"], AgentKind::Generic).is_freehand());
+        assert!(toml::from_str::<Config>("[chief]\nagent = 'free-hand'\n").is_err());
     }
 
     #[test]

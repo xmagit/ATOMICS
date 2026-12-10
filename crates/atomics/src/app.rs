@@ -54,6 +54,7 @@ mod build_cache;
 mod chief;
 mod chief_provider;
 mod cli_agent;
+mod freehand_agent;
 use atomics_core::config::ChiefAgent;
 #[cfg(test)]
 mod chief_provider_tests;
