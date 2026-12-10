@@ -5,7 +5,7 @@
 [![CI](https://github.com/xmagit/ATOMICS/actions/workflows/ci.yml/badge.svg)](https://github.com/xmagit/ATOMICS/actions/workflows/ci.yml)
 
 A lightweight, review-first workspace for coding agents, written in Rust. Run Claude Code,
-Codex and shells side by side, each in its own git worktree. Click any agent's title to see its worktree's diff
+Codex, Copilot CLI, Cursor CLI, FreeHand and shells side by side, each in its own git worktree. Click any agent's title to see its worktree's diff
 against main, comment on lines, and send the review straight to the agent while it keeps working. Or let an
 orchestrating agent plan the work, hand out tasks and review the results while you approve and steer.
 
@@ -102,7 +102,8 @@ says what to take along and what to set up again.
   or the chord its queue names), Codex by Escape, and Cursor by Enter in its `follow-ups` box (`enter steer`).
   `atomics_send` and `atomics ctl send` take `"now": true` for the same.
 - **Status without asking.** Claude, Codex 0.165+, Copilot CLI 1.0+ and Cursor CLI 2026.02+ sessions report through
-  hooks. Older versions use their screen (`busy_text`). What needs you is counted in the top bar; `cmd+j` jumps to it.
+  hooks. Older versions, and FreeHand, use their screen (`busy_text`). What needs you is counted in the top bar; `cmd+j`
+  jumps to it.
 - **Responsive.** On a wide screen, every agent gets a tile beside the diff (10 agents fit on a 5120 px ultrawide). As the window narrows, tiles collapse into
   tabs. Below that the diff stacks above the active agent, and at the smallest size the diff takes the whole area.
 - **MCP connections that just work.** Settings → Connections imports MCP server definitions from Claude Code,
@@ -512,7 +513,8 @@ uses the repository fixture and reports explicitly that VM isolation and KVM wer
 ## Troubleshooting
 
 Run `atomics doctor` to check git, Claude Code, Codex, the configured editor, the config, the running ATOMICS socket and global Claude hooks.
-It also checks Codex hook support (0.165+) and whether Codex trusts the hooks ATOMICS passes its bare Codex agents, reads plan files,
+It also checks Codex hook support (0.165+), whether Codex trusts the hooks ATOMICS passes its bare Codex agents, and FreeHand
+once an agent or the chief uses it (`uv tool install freehand-ai`), reads plan files,
 warns about cargo entries in `[approvals].allow`, lists merged worktrees safe to review for cleanup, and lists each
 repository's stash, which all its worktrees share, entry by entry with its message. It changes nothing.
 Each failed check includes a hint. Missing git or an unreadable or invalid config returns exit code 1; missing
@@ -702,6 +704,8 @@ For GitHub Copilot CLI or Cursor CLI, choose **Settings → Chief → Provider**
 Restart ATOMICS if the chief is already running. You can also set `[chief] agent = "copilot"` or `"cursor"`.
 Use the chief's terminal in **Full** mode.
 See [CLI setup and limitations](docs/configuration.md#copilot-and-cursor-chiefs).
+[FreeHand](https://github.com/microsoft/FreeHand) can be the chief too (`[chief] agent = "freehand"`) and run plan
+tasks, unsandboxed: see [FreeHand](docs/configuration.md#freehand).
 
 When the chief works on tickets, a **trace lane** under its terminal shows each call as a card instead of JSON: searches,
 reads, children, related tickets and the plan it builds, each with a spinner, then a check or a cross. Click a ticket in it
