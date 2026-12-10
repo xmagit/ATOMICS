@@ -4106,13 +4106,16 @@ done
                 // Whatever FreeHand home the person runs with, ATOMICS sets none of its own.
                 let inherited = std::env::var("FREEHAND_HOME").unwrap_or_else(|_| "unset".into());
                 assert_eq!(std::fs::read_to_string(dir.path().join("freehand-home")).unwrap(), inherited);
-                // The first message is long, so FreeHand is pointed at it in a private brief, as other CLIs are.
-                let pointer = args[4..].join("\n");
-                let brief = pointer
+                // A long first message reaches FreeHand in a private brief, as for other CLIs; its length depends on
+                // the paths in it.
+                let given = args[4..].join("\n");
+                let message = match given
                     .strip_prefix("Your task brief is in ")
                     .and_then(|rest| rest.strip_suffix(". Read it first and follow it exactly."))
-                    .unwrap_or_else(|| panic!("{pointer}"));
-                let message = std::fs::read_to_string(brief).unwrap();
+                {
+                    Some(brief) => std::fs::read_to_string(brief).unwrap(),
+                    None => given,
+                };
                 assert!(message.starts_with("This session runs inside ATOMICS."), "{message}");
                 assert!(message.contains("Fix the parser."), "{message}");
                 let start = message.find("`'").unwrap() + 2;
