@@ -6,10 +6,13 @@ pub(super) const CLI_CHIEF_INPUT: &str = "Send messages in the chief terminal fo
 /// Whether `session` has active or configured chief hooks so ATOMICS can safely send prompts,
 /// wake it, and track its conversation ID. Claude and Codex always require hooks; Copilot and
 /// Cursor enable them when the CLI version probe confirms support (or once a hook arrives).
+/// FreeHand has no hooks and asks no permission, so Enter in its input always sends a message, except at its
+/// startup question about trusting the folder, which the person answers first.
 pub(super) fn session_chief_hooks(session: &Session) -> bool {
     match super::chief_provider::session_provider(session) {
         ChiefAgent::Claude | ChiefAgent::Codex => true,
         ChiefAgent::Copilot | ChiefAgent::Cursor => session.hooks_configured || session.hooks_active,
+        ChiefAgent::Freehand => session.first_run_hint.is_none(),
         ChiefAgent::Opencode => false,
     }
 }
@@ -625,6 +628,25 @@ mod tests {
             chief.hooks_active = true;
             assert!(session_chief_hooks(&chief), "{name} with active hooks must wake");
         }
+    }
+
+    /// A FreeHand chief has no hooks and asks no permission: it takes typed messages and wakes, except while its
+    /// first start in a folder asks whether to trust it.
+    #[test]
+    fn a_freehand_chief_takes_messages_except_at_its_trust_question() {
+        use atomics_core::session::AgentStatus;
+        use std::path::Path;
+
+        let mut chief = crate::app::tests::session("chief", AgentKind::Generic, AgentStatus::Idle, Path::new("/tmp"));
+        chief.chief = true;
+        chief.agent = "freehand".into();
+        assert_eq!(super::super::chief_provider::session_provider(&chief), ChiefAgent::Freehand);
+        assert!(session_chief_hooks(&chief) && chief_takes_messages(&chief));
+        chief.first_run_hint = Some("first-run setup");
+        assert!(!session_chief_hooks(&chief), "Enter would answer FreeHand's trust question");
+        chief.first_run_hint = None;
+        chief.agent = "opencode".into();
+        assert!(!session_chief_hooks(&chief));
     }
 
     /// While a Copilot or Cursor chief starts (its CLI's hook check included), messages and files for it wait as

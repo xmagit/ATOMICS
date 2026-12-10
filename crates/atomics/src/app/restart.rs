@@ -376,9 +376,13 @@ impl State {
                     None if !s.chief && self.config.agent(&s.agent).is_some_and(|agent| agent.is_codex()) => {
                         String::new()
                     }
-                    // Nor has a Copilot or Cursor CLI that never ran a hook ([`Self::cli_task_brief`]).
+                    // Nor has a Copilot or Cursor CLI that never ran a hook, nor FreeHand, which has none
+                    // ([`Self::cli_task_brief`]).
                     None if !s.chief
-                        && self.config.agent(&s.agent).is_some_and(|agent| agent.is_copilot() || agent.is_cursor()) =>
+                        && self
+                            .config
+                            .agent(&s.agent)
+                            .is_some_and(|agent| agent.is_copilot() || agent.is_cursor() || agent.is_freehand()) =>
                     {
                         String::new()
                     }
@@ -421,16 +425,17 @@ impl State {
         }
     }
 
-    /// The brief of the plan task a Copilot or Cursor agent ran, when its CLI never reported the conversation (it
-    /// ran no hook). Neither CLI can resume an unknown conversation without asking in its own picker, so such a task
-    /// agent starts again from its brief, in the worktree that holds its work so far. A pane that is no task's waits
-    /// on the board for Resume, which opens that picker.
+    /// The brief of the plan task a Copilot, Cursor or FreeHand agent ran, when its CLI never reported the
+    /// conversation (it ran no hook; FreeHand has none). None can resume an unknown conversation without asking in
+    /// its own picker, so such a task agent starts again from its brief, in the worktree that holds its work so far.
+    /// A pane that is no task's waits on the board for Resume, which continues FreeHand's latest conversation in
+    /// that folder and opens the others' pickers.
     fn cli_task_brief(&self, record: &SessionRecord) -> Option<String> {
         if record.chief || !record.claude_session_id.is_empty() {
             return None;
         }
         let agent = self.config.agent(&record.agent)?;
-        if !(agent.is_copilot() || agent.is_cursor()) {
+        if !(agent.is_copilot() || agent.is_cursor() || agent.is_freehand()) {
             return None;
         }
         let pane = record.pane.as_deref()?;

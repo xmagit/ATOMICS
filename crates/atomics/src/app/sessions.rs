@@ -432,7 +432,9 @@ impl State {
             {
                 return Err(format!("The {} chief command is empty", provider.name()));
             }
+            // FreeHand has no subagents of its own: refusing their messaging asks nothing of it.
             if !provider.supports_live_chief_switch()
+                && provider != ChiefAgent::Freehand
                 && self.config.chief.native_messaging == atomics_core::config::NativeMessaging::Refuse
             {
                 return Err(format!("The {} chief cannot disable its native subagent messaging", provider.name()));
@@ -1099,6 +1101,10 @@ impl State {
         } else {
             None
         };
+        // FreeHand runs on the person's own FreeHand home; only its MCP server is reached through ATOMICS's launcher.
+        let freehand = sandboxed.is_none()
+            && if chief { chief_provider == Some(ChiefAgent::Freehand) } else { agent.is_freehand() };
+        let extra_args = if freehand { super::freehand_agent::task_args(&extra_args) } else { extra_args };
         let mut claude_id = (agent.kind == AgentKind::Claude)
             .then(|| resume.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
         // Every agent ATOMICS starts can report back to the plan with `atomics_report`.
@@ -1269,6 +1275,23 @@ impl State {
                 .map_err(|error| format!("Could not prepare the {} launch: {error}", cli.name()))?,
             );
         }
+        let mut freehand_launcher = None;
+        if freehand {
+            let mcp_env = json!({
+                "ATOMICS_PANE": id, "ATOMICS_SOCKET": socket,
+                "ATOMICS_NOTE_MODE": notebook_mode, "ATOMICS_NOTE_CAPABILITY": notebook_capability,
+            });
+            let prepared = super::freehand_agent::prepare(
+                &paths::atomics_home().join(crate::lifecycle::LAUNCH_DIR),
+                &resolve_program(&program),
+                &exe,
+                mcp_env,
+                chief,
+            )
+            .map_err(|error| format!("Could not prepare the freehand launch: {error}"))?;
+            freehand_launcher = Some(prepared.launcher);
+            launch_profile = Some(prepared.profile);
+        }
         if agent.kind == AgentKind::Claude {
             // Hooks run `atomics hook` on this machine, which a sandbox does not have.
             let mut settings = match sandboxed {
@@ -1323,7 +1346,9 @@ impl State {
             if id.starts_with('-') {
                 return Err("Invalid conversation ID".into());
             }
-            if cli.is_some() {
+            if freehand {
+                args.extend(super::freehand_agent::resume_args(&id));
+            } else if cli.is_some() {
                 args.push(if id.is_empty() { "--resume".into() } else { format!("--resume={id}") });
             } else {
                 args.push("resume".into());
@@ -1350,6 +1375,14 @@ impl State {
             }
             entry
         });
+        let prompt = match &freehand_launcher {
+            Some(launcher) => Some(super::freehand_agent::first_message(
+                launcher,
+                chief_instructions.as_deref().filter(|_| chief),
+                prompt.as_deref(),
+            )),
+            None => prompt,
+        };
         let mut chief_launch_brief = None;
         let prompt = match prompt {
             Some(text) if chief && text.starts_with(super::chief_provider::HANDOFF_PREAMBLE) => {
@@ -1372,6 +1405,8 @@ impl State {
             (Some(prompt), _) => {
                 if cli == Some(ChiefAgent::Copilot) {
                     args.push(format!("--interactive={prompt}"));
+                } else if freehand {
+                    args.push(super::freehand_agent::positional(prompt));
                 } else {
                     if cli == Some(ChiefAgent::Cursor) {
                         args.push("--".into());
@@ -1933,6 +1968,7 @@ impl State {
             let busy_text = self.config.agent(&session.agent).and_then(|a| a.busy_text.clone());
             let busy_text = busy_text
                 .or_else(|| (is_cursor && session.sandbox.is_none()).then(|| CURSOR_BUSY.into()))
+                .or_else(|| is_freehand_session(&self.config, session).then(|| FREEHAND_BUSY.into()))
                 .or_else(|| (session.sandbox.is_some() && session.is_agent()).then(|| SANDBOX_BUSY.into()));
             let Some(busy_text) = busy_text else { continue };
             if terminal.exited() {
@@ -2688,6 +2724,8 @@ const SANDBOX_BUSY: &str = "esc to interrupt";
 const SCREEN_QUIET: Duration = Duration::from_millis(800);
 const INTERRUPT_WAIT: Duration = Duration::from_secs(10);
 const CURSOR_BUSY: &str = "ctrl+c to stop";
+/// FreeHand's activity line above its input while a turn runs (0.1.5: "Thinking… 12s · esc to interrupt").
+const FREEHAND_BUSY: &str = "esc to interrupt";
 
 fn cli_provider_for(agent: &atomics_core::config::AgentConfig, chief: bool) -> Option<ChiefAgent> {
     if chief {
@@ -2700,6 +2738,17 @@ fn cli_provider_for(agent: &atomics_core::config::AgentConfig, chief: bool) -> O
     } else {
         None
     }
+}
+
+/// A FreeHand chief or plan agent on this machine. FreeHand has no hooks: its status is read from its screen.
+fn is_freehand_session(config: &atomics_core::config::Config, session: &Session) -> bool {
+    if session.sandbox.is_some() {
+        return false;
+    }
+    if session.chief {
+        return super::chief_provider::session_provider(session) == ChiefAgent::Freehand;
+    }
+    config.agent(&session.agent).is_some_and(|agent| agent.is_freehand())
 }
 
 fn is_cursor_session(config: &atomics_core::config::Config, session: &Session) -> bool {
@@ -4007,6 +4056,160 @@ fi
             }
             app.runtime.sessions.clear();
         });
+    }
+
+    #[test]
+    fn freehand_task_agent_gets_its_model_effort_and_atomics_mcp_without_a_freehand_home() {
+        with_app(
+            "app::sessions::tests::freehand_task_agent_gets_its_model_effort_and_atomics_mcp_without_a_freehand_home",
+            |app, _ctx| {
+                let dir = crate::test_support::tempdir().unwrap();
+                let program = dir.path().join("freehand");
+                crate::test_support::write_program(
+                    &program,
+                    r#"#!/bin/sh
+dir=${0%/*}
+[ "$1" = status ] && exit 1
+printf '%s\n' "$@" > "$dir/launch-args"
+printf '%s' "${FREEHAND_HOME-unset}" > "$dir/freehand-home"
+attempts=0
+while [ ! -e "$dir/release" ] && [ "$attempts" -lt 500 ]; do
+  attempts=$((attempts + 1))
+  sleep 0.01
+done
+"#,
+                );
+                app.runtime.config.agents.push(atomics_core::config::AgentConfig {
+                    name: "freehand".into(),
+                    command: vec![program.to_string_lossy().into_owned()],
+                    kind: AgentKind::Generic,
+                    busy_text: None,
+                    isolation: Some(atomics_core::isolation::IsolationMode::Bare),
+                });
+                let task = ["-m", "gpt-6-astra", "-c", "model_reasoning_effort=\"xhigh\""].map(String::from).to_vec();
+                let id = app
+                    .runtime
+                    .start("freehand", dir.path().into(), None, task, Some("Fix the parser.".into()))
+                    .unwrap();
+                let args_file = dir.path().join("launch-args");
+                let deadline = Instant::now() + crate::test_support::scaled_timeout(Duration::from_secs(5));
+                while !dir.path().join("freehand-home").exists() {
+                    assert!(Instant::now() < deadline, "the fake FreeHand must start");
+                    app.runtime.runtime_tick();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let text = std::fs::read_to_string(&args_file).unwrap();
+                let args: Vec<_> = text.lines().collect();
+                assert!(args.len() > 4, "{text}");
+                assert_eq!(args[..4], ["--model", "gpt-6-astra", "--effort", "xhigh"], "{text}");
+                assert!(!args.contains(&"--provider"), "FreeHand keeps the person's own provider: {text}");
+                // Whatever FreeHand home the person runs with, ATOMICS sets none of its own.
+                let inherited = std::env::var("FREEHAND_HOME").unwrap_or_else(|_| "unset".into());
+                assert_eq!(std::fs::read_to_string(dir.path().join("freehand-home")).unwrap(), inherited);
+                // A long first message reaches FreeHand in a private brief, as for other CLIs; its length depends on
+                // the paths in it.
+                let given = args[4..].join("\n");
+                let message = match given
+                    .strip_prefix("Your task brief is in ")
+                    .and_then(|rest| rest.strip_suffix(". Read it first and follow it exactly."))
+                {
+                    Some(brief) => std::fs::read_to_string(brief).unwrap(),
+                    None => given,
+                };
+                assert!(message.starts_with("This session runs inside ATOMICS."), "{message}");
+                assert!(message.contains("Fix the parser."), "{message}");
+                let start = message.find("`'").unwrap() + 2;
+                let launcher =
+                    PathBuf::from(&message[start..start + message[start..].find("' tools atomics`").unwrap()]);
+                assert!(launcher.starts_with(paths::atomics_home().join(crate::lifecycle::LAUNCH_DIR)));
+                let home = launcher.parent().unwrap().join("mcp-home");
+                let config: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(home.join("config.json")).unwrap()).unwrap();
+                let server = &config["mcp_servers"]["atomics"];
+                assert_eq!(server["args"], json!(["mcp", "--agent"]));
+                assert_eq!(server["env"]["ATOMICS_PANE"], id.as_str());
+                let session = &app.runtime.sessions[app.runtime.find(&id).unwrap()];
+                assert!(is_freehand_session(&app.runtime.config, session), "its status is read from its screen");
+                std::fs::write(dir.path().join("release"), "").unwrap();
+                let deadline = Instant::now() + crate::test_support::scaled_timeout(Duration::from_secs(10));
+                while app.runtime.sessions[app.runtime.find(&id).unwrap()].terminal.as_ref().is_none_or(|t| !t.exited())
+                {
+                    assert!(Instant::now() < deadline, "the fake FreeHand must exit before teardown");
+                    app.runtime.runtime_tick();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                app.runtime.sessions.clear();
+                assert!(!launcher.exists(), "the launcher goes with its PTY");
+            },
+        );
+    }
+
+    #[test]
+    fn freehand_chief_gets_the_chief_server_and_its_instructions_in_its_first_message() {
+        with_app(
+            "app::sessions::tests::freehand_chief_gets_the_chief_server_and_its_instructions_in_its_first_message",
+            |app, _ctx| {
+                let dir = crate::test_support::tempdir().unwrap();
+                let program = dir.path().join("freehand");
+                crate::test_support::write_program(
+                    &program,
+                    r#"#!/bin/sh
+dir=${0%/*}
+[ "$1" = status ] && exit 1
+printf '%s\n' "$@" > "$dir/launch-args"
+attempts=0
+while [ ! -e "$dir/release" ] && [ "$attempts" -lt 500 ]; do
+  attempts=$((attempts + 1))
+  sleep 0.01
+done
+"#,
+                );
+                app.runtime.config.chief.agent = ChiefAgent::Freehand;
+                app.runtime.config.chief.command = vec![program.to_string_lossy().into_owned()];
+                app.runtime.config.chief.args = Vec::new();
+                app.runtime.config.chief.model = Some("gpt-6-astra".into());
+                app.runtime.config.chief.native_messaging = atomics_core::config::NativeMessaging::Refuse;
+                app.runtime.config.chief.cwd = Some(dir.path().to_string_lossy().into_owned());
+                let id = app.runtime.start_chief(None).unwrap();
+                let deadline = Instant::now() + crate::test_support::scaled_timeout(Duration::from_secs(5));
+                while !dir.path().join("launch-args").exists() {
+                    assert!(Instant::now() < deadline, "the fake FreeHand chief must start");
+                    app.runtime.runtime_tick();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let text = std::fs::read_to_string(dir.path().join("launch-args")).unwrap();
+                let args: Vec<_> = text.lines().collect();
+                assert_eq!(args[..2], ["--model", "gpt-6-astra"], "{text}");
+                let brief = args[2]
+                    .strip_prefix("Your task brief is in ")
+                    .and_then(|rest| rest.strip_suffix(". Read it first and follow it exactly."))
+                    .unwrap_or_else(|| panic!("{text}"));
+                let message = std::fs::read_to_string(brief).unwrap();
+                assert!(message.starts_with("This session runs inside ATOMICS."), "{message}");
+                assert!(message.contains("atomics_plan_get"), "the chief's instructions follow: {message}");
+                let start = message.find("`'").unwrap() + 2;
+                let launcher =
+                    PathBuf::from(&message[start..start + message[start..].find("' tools atomics`").unwrap()]);
+                let config: serde_json::Value = serde_json::from_str(
+                    &std::fs::read_to_string(launcher.parent().unwrap().join("mcp-home/config.json")).unwrap(),
+                )
+                .unwrap();
+                let server = &config["mcp_servers"]["atomics"];
+                assert_eq!(server["args"], json!(["mcp", "--chief"]));
+                assert_eq!(server["env"]["ATOMICS_CHIEF_PROVIDER"], "freehand");
+                let session = &app.runtime.sessions[app.runtime.find(&id).unwrap()];
+                assert!(is_freehand_session(&app.runtime.config, session));
+                std::fs::write(dir.path().join("release"), "").unwrap();
+                let deadline = Instant::now() + crate::test_support::scaled_timeout(Duration::from_secs(10));
+                while app.runtime.sessions[app.runtime.find(&id).unwrap()].terminal.as_ref().is_none_or(|t| !t.exited())
+                {
+                    assert!(Instant::now() < deadline, "the fake FreeHand chief must exit before teardown");
+                    app.runtime.runtime_tick();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                app.runtime.sessions.clear();
+            },
+        );
     }
 
     #[test]

@@ -178,6 +178,12 @@ fn report(workspace: Option<&str>, for_agent: bool, projects: &[PathBuf]) -> Rep
         }
     }
 
+    if let Ok((config, _)) = &config
+        && let Some(line) = freehand_check(config, find_program)
+    {
+        lines.push(line);
+    }
+
     lines.push(format!("Host: {}", paths::host_name()));
     let label = match &config {
         Ok(_) => format!("config parses ({})", config_path.display()),
@@ -398,6 +404,30 @@ fn identity_lines(config: &Config, workspace: Option<&str>, repo: &Path) -> Vec<
         ));
     }
     lines
+}
+
+/// FreeHand is optional: checked only where an agent profile runs it or it is the chief.
+fn freehand_check(config: &Config, find: impl Fn(&str) -> Option<PathBuf>) -> Option<String> {
+    let configured = config.chief.agent == atomics_core::config::ChiefAgent::Freehand
+        || config.agents.iter().any(|agent| agent.is_freehand());
+    if !configured {
+        return None;
+    }
+    let program = config
+        .agents
+        .iter()
+        .find(|agent| agent.is_freehand())
+        .and_then(|agent| agent.command.first().cloned())
+        .unwrap_or_else(|| "freehand".into());
+    let label = match find(&program) {
+        Some(path) => format!("freehand found on login-shell PATH ({})", path.display()),
+        None => format!("{program} not found on login-shell PATH (warning): FreeHand agents and chief cannot start"),
+    };
+    Some(check_line(
+        !label.contains("not found"),
+        &label,
+        "install it with `uv tool install freehand-ai` or add it to your login-shell PATH",
+    ))
 }
 
 /// Whether Codex runs the hooks ATOMICS passes its bare agents, from the trust in the Codex home
@@ -630,6 +660,30 @@ fn exit_code(git_ok: bool, config_ok: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freehand_is_checked_only_where_configured_and_points_at_its_installer() {
+        let none = |_: &str| None::<PathBuf>;
+        let found = |name: &str| Some(PathBuf::from(format!("/home/alice/.local/bin/{name}")));
+        let mut config = Config::default();
+        assert_eq!(freehand_check(&config, none), None, "optional: nothing to say when nothing runs it");
+        config.chief.agent = atomics_core::config::ChiefAgent::Freehand;
+        let missing = freehand_check(&config, none).unwrap();
+        assert!(missing.starts_with("✗ freehand not found") && missing.contains("(warning)"), "{missing}");
+        assert!(missing.contains("uv tool install freehand-ai"), "{missing}");
+        config = Config::default();
+        config.agents.push(atomics_core::config::AgentConfig {
+            name: "fh".into(),
+            command: vec!["freehand".into()],
+            kind: atomics_core::config::AgentKind::Generic,
+            busy_text: None,
+            isolation: None,
+        });
+        assert_eq!(
+            freehand_check(&config, found).unwrap(),
+            "✓ freehand found on login-shell PATH (/home/alice/.local/bin/freehand)"
+        );
+    }
 
     #[test]
     fn spotlight_warning_explains_folder_exclusion() {

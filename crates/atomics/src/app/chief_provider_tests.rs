@@ -338,6 +338,47 @@ fn chief_provider_discovery_reads_opencode_without_projecting_auth_output() {
 }
 
 #[test]
+fn chief_provider_discovery_reads_freehand_sign_in_from_its_exit_code_alone() {
+    with_app(
+        "app::chief_provider_tests::chief_provider_discovery_reads_freehand_sign_in_from_its_exit_code_alone",
+        |app, _| {
+            let state = &mut *app.runtime;
+            let fixture = crate::test_support::tempdir().unwrap();
+            let program = fixture.path().join("freehand");
+            for (script, auth) in [
+                (
+                    "#!/bin/sh\n[ \"$1\" = status ] && echo 'Signed in with ChatGPT as alice@example.com'\n",
+                    ChiefAuth::SignedIn,
+                ),
+                ("#!/bin/sh\necho 'Not signed in with ChatGPT'\nexit 1\n", ChiefAuth::SignedOut),
+            ] {
+                crate::test_support::write_program(&program, script);
+                state.config.chief = toml::from_str("agent='freehand'").unwrap();
+                state.config.chief.command = vec![program.to_string_lossy().into_owned()];
+                state.chief_providers.clear();
+                state.chief_probe_at = None;
+                state.refresh_chief_providers();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    state.runtime_tick();
+                    let choices = state.available_chiefs();
+                    let row = choices.providers.iter().find(|r| r.agent == ChiefAgent::Freehand).unwrap();
+                    if row.installed {
+                        assert_eq!(row.auth, auth);
+                        assert!(row.models.is_empty() && row.default_model.is_none(), "FreeHand picks its own");
+                        assert!(row.unavailable_reason.is_some(), "FreeHand cannot be switched to live");
+                        assert!(!serde_json::to_string(&choices).unwrap().contains("alice@example.com"));
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "provider discovery did not finish");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        },
+    );
+}
+
+#[test]
 fn chief_provider_projection_distinguishes_auth_and_remaining_quota() {
     with_app(
         "app::chief_provider_tests::chief_provider_projection_distinguishes_auth_and_remaining_quota",

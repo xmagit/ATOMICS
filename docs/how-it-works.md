@@ -46,7 +46,7 @@ reopen it with `atomics --workspace <name>`. See [What it does](../README.md#wha
 
 ## Sessions
 
-A session is one agent in a terminal tile: Claude Code, Codex, GitHub Copilot CLI, Cursor CLI (`agent`) or a shell.
+A session is one agent in a terminal tile: Claude Code, Codex, GitHub Copilot CLI, Cursor CLI (`agent`), FreeHand or a shell.
 It works in a git worktree of a project, in an existing folder, or in a scratch folder outside any project (the
 **Ungrouped** tab). The four agents report their status through hooks. The top bar counts agents working and open,
 and shows who needs you on hover.
@@ -83,7 +83,7 @@ The chief closes each one with `atomics_close` or says why it should stay open. 
 
 ### Choosing a chief
 
-Claude Code is the default chief. **Settings → Chief** switches to Codex, Copilot CLI or Cursor CLI, and lists each
+Claude Code is the default chief. **Settings → Chief** switches to Codex, Copilot CLI, Cursor CLI or FreeHand, and lists each
 provider's models, sign-in status and remaining quota. Changing models within Claude or Codex resumes the same
 conversation. Changing providers starts a new conversation with a bounded handoff of open plans, task states and
 recent turns. The current chief stays active until the new one acknowledges it.
@@ -93,9 +93,10 @@ recent turns. The current chief stays active until the new one acknowledges it.
 | Claude Code | The composed system prompt and `atomics mcp --chief` | The chief tool allowlist and Claude's own prompts |
 | Codex | The same prompt as `developer_instructions`, the MCP server through `-c` | A read-only sandbox; shell commands outside it ask for approval |
 | Copilot CLI, Cursor CLI | A session-local plugin folder with the MCP server and rules | The CLI's own approval menus, read off its screen |
+| FreeHand | The prompt in its first message, the MCP server through a per-launch `freehand mcp` launcher | None: FreeHand has no sandbox and asks before nothing |
 
 opencode is recognised but cannot be the chief yet: its permission model does not map onto ATOMICS's approvals.
-See [Copilot and Cursor chiefs](configuration.md#copilot-and-cursor-chiefs) and
+See [Copilot and Cursor chiefs](configuration.md#copilot-and-cursor-chiefs), [FreeHand](configuration.md#freehand) and
 [Chief models and intervals](configuration.md#chief-models-and-intervals).
 
 ## Plans and approval

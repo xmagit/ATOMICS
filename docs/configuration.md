@@ -562,9 +562,10 @@ bar folds and has room for it. Each section reads what it shows as it opens:
 | Getting started | Reopen the setup screen. |
 | Advanced | The config files, **Edit config**, the effective configuration and raw proposals. |
 
-Set `[chief] agent` to `"claude"` (the default), `"codex"`, `"copilot"` or `"cursor"`. With no model set, a
+Set `[chief] agent` to `"claude"` (the default), `"codex"`, `"copilot"`, `"cursor"` or `"freehand"`. With no model set, a
 Claude chief starts with `claude-fable-5-2` and a Codex chief with `gpt-6.2-astra` (`ChiefAgent::default_model`);
-a chief of another provider than the configured one starts with its own default unless one is picked. Set `model`
+a chief of another provider than the configured one starts with its own default unless one is picked (FreeHand and the
+CLIs without a default pick their own). Set `model`
 to choose another model. `"opencode"` is recognized and reports its
 pending permission and trace integration. Switching providers in a higher configuration layer
 clears the lower layer's chief command, model arguments and conversation ID.
@@ -670,6 +671,52 @@ isolation = "bare"
 
 Set `review_agent = "copilot"` (or `"cursor"`) in your `[plan]` table if Claude and Codex are not available for
 final review.
+
+### FreeHand
+
+[FreeHand](https://github.com/microsoft/FreeHand) (`freehand`, MIT) can run plan tasks and be the chief, in its own
+terminal UI. Install it with `uv tool install freehand-ai` and sign in with `freehand login` in the environment that
+runs ATOMICS; `atomics doctor` checks for it once an agent profile or the chief uses it. Add a task profile, and set
+the chief if you want one:
+
+```toml
+[[agents]]
+name = "freehand"
+command = ["freehand"]
+kind = "generic"
+isolation = "bare"
+
+[chief]
+agent = "freehand"
+# model = "gpt-6-astra"   # unset: FreeHand's own default
+```
+
+- **Credentials and settings.** FreeHand runs on your own `~/.freehand` (or `$FREEHAND_HOME`), with your provider,
+  model default and sign-in. ATOMICS writes nothing there and passes no `--provider`. FreeHand saves `auth.json` by
+  renaming a new file over it and rotates ChatGPT refresh tokens, so a copy or a link in another home would go stale.
+- **ATOMICS's MCP server.** FreeHand calls MCP servers from its bash tool with `freehand mcp`. Each launch gets a
+  private folder under the ATOMICS data directory holding an MCP home whose `config.json` lists only `atomics`
+  (`atomics mcp --agent`, or `--chief`), and an `atomics-mcp` launcher that runs `freehand mcp` with
+  `FREEHAND_HOME` set to it. The first message names the launcher's `tools` and `call` commands, and for a chief carries
+  the chief instructions. A long first message goes in a private brief file, as for other CLIs. The folder is removed
+  with the pane.
+- **Model and effort.** A task's `--model` and `--effort` reach FreeHand as they are; `-m`, `--reasoning-effort` and
+  Codex's `-c model=…` or `-c model_reasoning_effort=…` become those flags. `[chief] model` becomes `--model`.
+- **Trust.** FreeHand asks once per folder whether to trust it (its `AGENTS.md` or `CLAUDE.md` and project skills load
+  only then), and keeps the answer in its own `config.json`. ATOMICS never answers it: the tile shows **needs you**, its
+  messages wait, and you answer in the terminal. Each task worktree is a new folder, so a task asks once.
+- **Status.** FreeHand has no hooks. ATOMICS reads `esc to interrupt` on its activity line as working (a very narrow
+  tile can hide it), and its trust, sign-in and picker menus (`↑↓ move · enter select · esc cancel`) as needs you.
+- **Chief.** Messages and wakes are typed into its input: FreeHand asks no permission, so Enter always sends a message,
+  queued for the model's next step while it works. `atomics_wait` and dispatch waits keep the 100-second cap (default
+  90), under the 120 seconds of `freehand mcp call` and of FreeHand's bash tool. Live provider switching, transcript
+  handoff and restoring the chief's conversation after a restart are not supported; `native_messaging = "refuse"` asks
+  nothing of FreeHand, which has no subagents. FreeHand reports no quota, so **USAGE** shows none.
+- **Restart and resume.** A FreeHand task agent starts again from its brief in its worktree after a restart.
+  **Resume** continues FreeHand's latest conversation in the folder (`freehand -c`).
+- **No sandbox.** FreeHand has none and asks before nothing: every command runs with your account's permissions. The
+  `[isolation]` settings apply as for any agent, but Docker Sandboxes has no FreeHand agent, so it runs only bare
+  (`isolation = "bare"`); in a project that requires sandboxes it cannot start.
 
 ### Folder access
 
