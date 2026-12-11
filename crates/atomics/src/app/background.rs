@@ -4,6 +4,29 @@ use atomics_core::hook::HookThread;
 /// How soon after a resume an agent that exits is said to have failed to resume.
 const RESUME_GRACE: Duration = Duration::from_secs(30);
 
+/// Producers can refill a queue faster than the host consumes it. Give each queue a turn,
+/// leaving the rest in order for the next pass so the window can get a fresh view.
+struct Batch {
+    started: Instant,
+    taken: usize,
+}
+
+impl Batch {
+    fn new() -> Self {
+        Self { started: Instant::now(), taken: 0 }
+    }
+
+    fn next<T>(&mut self, queue: &Receiver<T>, wake: &crate::host::Wake) -> Option<T> {
+        if self.taken >= 128 || (self.taken > 0 && self.started.elapsed() >= Duration::from_millis(2)) {
+            wake.notify();
+            return None;
+        }
+        let item = queue.try_recv().ok()?;
+        self.taken += 1;
+        Some(item)
+    }
+}
+
 impl State {
     // ── background events ─────────────────────────────────────────────────
 
@@ -368,7 +391,8 @@ impl State {
         self.remote_tick();
         changed |= self.poll_signin();
         self.expire_approvals(Instant::now());
-        while let Ok(message) = self.control_rx.try_recv() {
+        let mut batch = Batch::new();
+        while let Some(message) = batch.next(&self.control_rx, &self.wake) {
             changed = true;
             if message.chief.as_deref().is_some_and(|pane| !self.hub.lock().unwrap().active_chief(pane)) {
                 let response = ControlResponse::error("This chief has not been promoted");
@@ -390,7 +414,8 @@ impl State {
                 return true;
             }
         }
-        while let Ok(request) = self.op_rx.try_recv() {
+        let mut batch = Batch::new();
+        while let Some(request) = batch.next(&self.op_rx, &self.wake) {
             changed = true;
             self.serve_op(request);
         }
@@ -578,7 +603,8 @@ impl State {
                 }
             }
         }
-        while let Ok(root) = self.watch_rx.try_recv() {
+        let mut batch = Batch::new();
+        while let Some(root) = batch.next(&self.watch_rx, &self.wake) {
             changed = true;
             self.diffs.entry(root).or_default().mark_dirty();
         }
@@ -1466,6 +1492,25 @@ mod tests {
     use super::super::tests::{answer_pending, repository, request, session, with_app};
     use super::*;
     use atomics_core::projection::{HostInfo, Projections, ResourceInfo};
+
+    #[test]
+    fn a_busy_queue_yields_and_resumes_in_order() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = crate::host::Wake::default();
+        for n in 0..300 {
+            tx.send(n).unwrap();
+        }
+        let mut received = Vec::new();
+        while received.len() < 300 {
+            let before = received.len();
+            let mut batch = Batch::new();
+            while let Some(n) = batch.next(&rx, &wake) {
+                received.push(n);
+            }
+            assert!((1..=128).contains(&(received.len() - before)));
+        }
+        assert_eq!(received, (0..300).collect::<Vec<_>>());
+    }
 
     #[test]
     fn resource_samples_publish_fresh_data_without_repainting_an_unchanged_view() {

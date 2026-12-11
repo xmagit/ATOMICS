@@ -56,6 +56,13 @@ fn frame(app: &mut Desktop<'_>, ctx: &egui::Context, events: Vec<egui::Event>) {
             raster.feed(&output);
         }
     });
+    if app.client.ui.home.shown {
+        assert!(
+            !output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.text().starts_with("Steer · Enter sends"))),
+            "the previous board's steer bar flashed over New work"
+        );
+    }
     output.drop_without_applying_deltas();
 }
 

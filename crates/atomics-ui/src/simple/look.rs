@@ -197,3 +197,27 @@ mod tests {
         assert!(Weight::Semibold.axis() > Weight::Medium.axis() && Weight::Regular.axis().is_none());
     }
 }
+
+/// A lit version of the chief's orbit for the two start screens. Only the halo responds to proximity.
+pub(crate) fn welcome_mark(ui: &egui::Ui, center: Pos2, p: &Palette) {
+    let painter = ui.painter();
+    let near = ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| pos.distance(center) < 110.0));
+    let hover = crate::controls::hover_amount(ui, ui.scope_id().with("welcome-mark"), near);
+    let radius = 26.0;
+    let halo = 75.0 + 16.0 * hover;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, p.accent.gamma_multiply(0.20 + 0.10 * hover));
+    for n in 0..=48 {
+        let angle = std::f32::consts::TAU * n as f32 / 48.0;
+        mesh.colored_vertex(center + egui::vec2(angle.cos() * halo, angle.sin() * halo * 0.65), Color32::TRANSPARENT);
+        if n > 0 {
+            mesh.add_triangle(0, n, n + 1);
+        }
+    }
+    painter.add(mesh);
+    let rect = Rect::from_center_size(center, egui::Vec2::splat(2.0 * radius));
+    painter.circle_filled(center + egui::vec2(0.0, 3.0), 10.0, crate::theme::shade(65));
+    crate::chief::orbit_icon(painter, rect, p.accent, crate::theme::lerp(p.accent, p.foreground, 0.45));
+    painter.circle_filled(center - egui::vec2(1.0, 1.5), 6.5, crate::theme::shine(72));
+    painter.circle_filled(center - egui::vec2(3.0, 3.0), 2.5, crate::theme::shine(190));
+}

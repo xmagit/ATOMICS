@@ -154,18 +154,27 @@ pub(super) fn draw(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client
             },
         );
     }
-    // Simple mode, for this window alone, wherever Settings opens.
-    ui.horizontal(|ui| {
-        let mut simple = crate::simple::on(backend, client);
-        let response = ui.checkbox(&mut simple, "Simple mode");
-        crate::topbar::record_item(ui, "Simple mode", &response);
-        if response.changed() {
-            let mode = if simple { atomics_core::config::UiMode::Simple } else { atomics_core::config::UiMode::Full };
-            crate::simple::switch(backend, client, mode);
+    // A window preference stays available even on a read-only host.
+    let mode = crate::simple::mode(backend, client);
+    let wide = ui.available_width() >= 600.0;
+    let key = ui.ctx().format_shortcut(&crate::simple::chord(ui.ctx().os()));
+    ui.horizontal_wrapped(|ui| {
+        use atomics_core::config::UiMode;
+        ui.strong("This window");
+        for (choice, label) in [(UiMode::Simple, "Simple mode"), (UiMode::Full, "Pro mode")] {
+            let response = ui.selectable_label(mode == choice, label);
+            crate::topbar::record_item(ui, label, &response);
+            if response.clicked() {
+                crate::simple::switch(backend, client, choice);
+            }
         }
-        let key = ui.ctx().format_shortcut(&crate::simple::chord(ui.ctx().os()));
-        note(ui, &p, format!("The chief first, the work as a flow; this window only ({key})"));
+        if wide {
+            note(ui, &p, format!("Switch with {key}"));
+        }
     });
+    if wide {
+        note(ui, &p, "Simple puts chat first. Pro shows agents, terminals and changes side by side.");
+    }
     if let Some(problem) = info.config["load_error"].as_str() {
         ui.colored_label(p.warning, problem);
     }
@@ -641,17 +650,21 @@ pub(super) fn ui_proposal(key: &str, value: serde_json::Value, reason: &str) -> 
 fn layout(ui: &mut egui::Ui, client: &mut Client, enabled: bool, info: &ManagementInfo) {
     let p = client.palette.clone();
     subheading(ui, &p, "Layout");
-    note(ui, &p, "For new windows. Each window switches for itself with Simple mode at the top.");
+    note(
+        ui,
+        &p,
+        "Choose the default for this host. Windows with their own layout keep it. Review changes before applying them.",
+    );
     let value = |key: &str| info.config["values"][key]["value"].clone();
     let mut simple = value("ui.mode").as_str() == Some("simple");
     let mut still = value("ui.reduce_motion").as_bool().unwrap_or(false);
     let mut proposal = None;
     ui.add_enabled_ui(enabled, |ui| {
-        if ui.checkbox(&mut simple, "New windows open in simple mode ([ui] mode)").changed() {
+        if ui.checkbox(&mut simple, "Use Simple mode by default (off for Pro)").changed() {
             let mode = if simple { "simple" } else { "full" };
             proposal = Some(ui_proposal("mode", serde_json::json!(mode), "Switch what windows open in"));
         }
-        if ui.checkbox(&mut still, "Reduce motion: nothing fades or slides ([ui] reduce_motion)").changed() {
+        if ui.checkbox(&mut still, "Reduce motion").changed() {
             proposal = Some(ui_proposal("reduce_motion", serde_json::json!(still), "Reduce motion"));
         }
     });
@@ -1165,6 +1178,11 @@ fn agents(ui: &mut egui::Ui, client: &mut Client, enabled: bool, info: &Manageme
     load(client, enabled, busy, SettingsTool::CheckSandbox);
     load(client, enabled, info.setup.checking, SettingsTool::CheckPrograms);
     subheading(ui, &p, "Where agents run");
+    note(
+        ui,
+        &p,
+        "This choice is saved immediately on this machine. It applies to new agents. Local agents have your account’s access.",
+    );
     ui.add_enabled_ui(enabled, |ui| {
         for (mode, text) in [
             (atomics_core::isolation::IsolationMode::Bare, "This machine, under your own login"),
@@ -1195,7 +1213,7 @@ fn agents(ui: &mut egui::Ui, client: &mut Client, enabled: bool, info: &Manageme
             }
         });
     }
-    note(ui, &p, "Agents are the [[agents]] entries in the config: see Advanced.");
+    note(ui, &p, "To edit agent commands, open Advanced and look for [[agents]].");
     subheading(ui, &p, "What they need");
     super::setup::programs(ui, client, enabled, &info.setup);
     subheading(ui, &p, "Docker Sandboxes");
@@ -1208,7 +1226,7 @@ fn agents(ui: &mut egui::Ui, client: &mut Client, enabled: bool, info: &Manageme
     }
     super::setup::sandbox_steps(ui, client, enabled, &info.setup);
     ui.add_enabled_ui(enabled && !busy, |ui| {
-        if button(ui, client, "Check again").clicked() {
+        if button(ui, client, "Check Docker again").clicked() {
             tool(client, SettingsTool::CheckSandbox);
         }
     });
@@ -1240,7 +1258,7 @@ fn agents(ui: &mut egui::Ui, client: &mut Client, enabled: bool, info: &Manageme
 
 fn getting_started(ui: &mut egui::Ui, client: &mut Client) {
     let p = client.palette.clone();
-    note(ui, &p, "Agents, where they run, a first project and connections, on one screen.");
+    note(ui, &p, "Start by connecting an agent and choosing a project. Check where agents run before starting a task.");
     if button(ui, client, "Open the setup screen").clicked() {
         client.management.settings = false;
         client.management.setup = true;

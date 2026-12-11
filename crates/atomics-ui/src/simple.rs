@@ -150,6 +150,8 @@ pub struct State {
     dismissed: std::collections::HashSet<String>,
     /// Since when the chief's terminal has seemed to ask something, by this client's clock.
     asking_since: Option<f64>,
+    /// A status change can outrun the first message in the transcript.
+    welcome_after: Option<(String, f64)>,
     /// What the chief's column showed last, and since when: a change is logged, to find what flashes.
     column: Option<(Column, f64)>,
     restored_session: bool,
@@ -290,6 +292,12 @@ pub fn take_plain_chord(ctx: &egui::Context) -> bool {
 }
 
 fn to_full(backend: &dyn Backend, client: &mut Client) {
+    // A standalone conversation has no board. Opening the fallback plan here would also
+    // switch the active chief and send the next message to a different conversation.
+    if client.simple.chat_id.is_some() {
+        crate::home::new_work(backend, client);
+        return;
+    }
     let Some(index) = displayed_plan(backend, client) else { return };
     let Some(row) = backend.plan_row(index) else { return };
     client.send(if row.status == PlanStatus::Open {
@@ -318,7 +326,20 @@ fn to_full(backend: &dyn Backend, client: &mut Client) {
 fn to_simple(backend: &dyn Backend, client: &mut Client) {
     let hints = backend.view_hints();
     let sessions = backend.sessions();
-    let task = hints.active.as_ref().and_then(|id| sessions.iter().find(|s| &s.id == id)).and_then(|s| s.task.clone());
+    let selected = hints.plan_view.then(|| backend.plan_row(hints.selected_plan)).flatten().filter(shown);
+    // Pro may have changed boards while Simple was hidden, even on the same chief thread.
+    if let Some(row) = &selected
+        && draft_scope(client).as_ref() != Some(&row.id)
+    {
+        open_plan(backend, client, hints.selected_plan);
+    }
+    let task = hints
+        .active
+        .as_ref()
+        .and_then(|id| sessions.iter().find(|s| &s.id == id))
+        .and_then(|s| s.task.clone())
+        .filter(|link| selected.as_ref().is_none_or(|row| row.id == link.plan));
+    client.simple.diff_task = None;
     client.simple.work = Work::Flow;
     if let Some(link) = &task {
         client.simple.flow.selected = std::iter::once(link.task.clone()).collect();
@@ -666,12 +687,19 @@ fn top_bar(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &mut Cl
     } else if let Some(index) = displayed_plan(backend, client)
         && let Some(plan) = backend.plan_row(index)
     {
-        child.label(look::text(
-            format!("/  {}", goal(&plan.goal)),
-            look::LABEL,
-            Weight::Regular,
-            look::Ink::of(&p).secondary,
-        ));
+        let reserve = if wanted(index, backend).is_empty() { 0.0 } else { 124.0 };
+        let room = child.available_width() - reserve;
+        if room > 48.0 {
+            let text = look::text(
+                format!("/  {}", goal(&plan.goal)),
+                look::LABEL,
+                Weight::Regular,
+                look::Ink::of(&p).secondary,
+            );
+            child
+                .add_sized(vec2(room, child.available_height()), egui::Label::new(text).truncate())
+                .on_hover_text(&plan.goal);
+        }
     }
     // What needs the user: the same count as the Needs you list and the phone's badge.
     let waiting = displayed_plan(backend, client).map_or(0, |index| wanted(index, backend).len());
@@ -1065,8 +1093,7 @@ pub(crate) fn fresh_context(
         })
         .inner
         .on_hover_text(
-            "A session of its own, which knows nothing of the others and runs beside them. Without it, the session you \
-             are in takes this too.",
+            "Start a separate conversation without the current chat history. Leave unchecked to continue this session.",
         );
     flow::record(ui, "fresh-context", response.rect);
     let size = going_on.and_then(|session| session.context).map(|tokens| match tokens {
@@ -2265,16 +2292,48 @@ pub fn chat(
     let working_here = matches_session
         && (client.simple.chat_id.is_none() || active_chat.as_ref() == client.simple.chat_id.as_ref() || asked)
         && chief.as_ref().is_some_and(|(_, session)| session.status == AgentStatus::Working);
-    let empty =
-        chosen.is_none() && said.is_empty() && outbox.is_empty() && permission.is_none() && !stuck && !working_here;
+    // Keep an empty conversation anchored while the first turn arrives. Never hold a
+    // different conversation or defer a permission request, a terminal question or a message.
+    let blank = chosen.is_none() && said.is_empty() && outbox.is_empty() && permission.is_none();
+    if blank && (working_here || stuck) {
+        client.simple.welcome_after = Some((client.simple.provider_chat.clone(), now + 0.8));
+    }
+    let settling = blank
+        && !working_here
+        && !stuck
+        && client
+            .simple
+            .welcome_after
+            .as_ref()
+            .is_some_and(|(thread, until)| thread == &client.simple.provider_chat && now < *until);
+    if settling {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    } else if !blank || (!working_here && !stuck) {
+        client.simple.welcome_after = None;
+    }
+    let empty = blank && !stuck && !working_here && !settling;
     if empty && body.height() > 290.0 {
         // On the optical centre, a little above the middle, as a page's title would be.
         let middle = body.top() + body.height() * 0.42;
         let composer = Rect::from_center_size(pos2(inner.center().x, middle), vec2(inner.width(), composer_h));
-        let heading = if client.simple.chat_id.is_some() { "How can I help?" } else { "Tell the chief what to do" };
+        let heading = if client.simple.chat_id.is_some() { "How can I help?" } else { "What would you like to do?" };
+        let roomy = composer.top() - body.top() >= 160.0 && composer.width() >= 420.0;
+        let title_y = composer.top() - if roomy { 50.0 } else { 20.0 };
+        if roomy {
+            look::welcome_mark(ui, pos2(composer.center().x, title_y - 65.0), &p);
+            look::paint(
+                ui.painter(),
+                pos2(composer.center().x, composer.top() - 19.0),
+                Align2::CENTER_BOTTOM,
+                "The chief is your AI assistant. Start with a question or a task.",
+                look::LABEL,
+                Weight::Regular,
+                look::Ink::of(&p).secondary,
+            );
+        }
         look::paint(
             ui.painter(),
-            pos2(composer.center().x, composer.top() - 24.0),
+            pos2(composer.center().x, title_y),
             Align2::CENTER_BOTTOM,
             heading,
             look::DISPLAY,
@@ -2368,7 +2427,7 @@ pub fn chat(
                 ui.add_space(16.0);
             }
             ui.add_space(14.0);
-            if !history && said.is_empty() && outbox.is_empty() && !working_here {
+            if !history && said.is_empty() && outbox.is_empty() && !working_here && !stuck && !settling {
                 if let Some(plan) = chosen.as_ref() {
                     ui.label(look::text(goal(&plan.goal), look::TITLE, Weight::Semibold, p.foreground));
                     ui.label(look::text(
@@ -2584,9 +2643,9 @@ fn first_use(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) {
     let p = client.palette.clone();
     ui.add_space(24.0);
     let ink = look::Ink::of(&p);
-    ui.label(look::text("Tell the chief what to do", look::TITLE, Weight::Semibold, ink.primary));
+    ui.label(look::text("What would you like to do?", look::TITLE, Weight::Semibold, ink.primary));
     ui.add_space(4.0);
-    let line = "It plans the work with you, runs agents to do it, and keeps you posted here. Nothing starts until you approve its plan.";
+    let line = "The chief is your AI assistant. Ask a question or describe a task. You can review the plan and follow progress here.";
     ui.add(egui::Label::new(look::text(line, look::BODY, Weight::Regular, ink.secondary)).wrap());
     ui.add_space(14.0);
     examples(ui, backend, client, false);
@@ -2597,7 +2656,7 @@ fn first_use(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) {
 fn examples(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client, centred: bool) {
     let p = client.palette.clone();
     let ink = look::Ink::of(&p);
-    let (gap, pad) = (8.0, 14.0);
+    let (gap, pad) = (8.0, 12.0);
     let mut examples = EXAMPLES;
     if backend.tickets().is_none() {
         examples[2] = WITHOUT_TICKETS;
@@ -2605,30 +2664,36 @@ fn examples(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client, centr
     let widths: Vec<f32> = examples
         .iter()
         .map(|(label, _)| ui.painter().layout_no_wrap(label.to_string(), font(look::LABEL), ink.secondary).size().x)
-        .map(|text| text + 2.0 * pad)
+        .map(|text| text + 2.0 * pad + if crate::icons::ready() { crate::icons::SIZE + gap } else { 0.0 })
         .collect();
     let row = widths.iter().sum::<f32>() + gap * (widths.len() - 1) as f32;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(gap, gap);
-        ui.spacing_mut().button_padding = vec2(pad, 6.0);
-        if centred && row < ui.available_width() {
-            ui.add_space((ui.available_width() - row) / 2.0);
-        }
-        let resting = &mut ui.visuals_mut().widgets.inactive;
-        resting.weak_bg_fill = lerp(p.background, p.raised, 0.6);
-        resting.bg_stroke = Stroke::new(1.0, p.border);
-        for (label, prompt) in examples {
-            let button = egui::Button::new(look::text(label, look::LABEL, Weight::Medium, ink.primary))
+    if client.simple.composer.trim().is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            ui.spacing_mut().button_padding = vec2(pad, 6.0);
+            if centred && row < ui.available_width() {
+                ui.add_space((ui.available_width() - row) / 2.0);
+            }
+            let resting = &mut ui.visuals_mut().widgets.inactive;
+            resting.weak_bg_fill = lerp(p.background, p.raised, 0.6);
+            resting.bg_stroke = Stroke::new(1.0, p.border);
+            let third = if backend.tickets().is_some() { crate::icons::TICKETS } else { crate::icons::PLANNED };
+            for ((label, prompt), icon) in examples.into_iter().zip([crate::icons::CHAT, crate::icons::REVIEW, third]) {
+                let button = egui::Button::new(crate::icons::with(
+                    icon,
+                    look::text(label, look::LABEL, Weight::Medium, ink.primary),
+                ))
                 .corner_radius(16)
                 .min_size(vec2(0.0, 32.0));
-            let response = ui.add(touch::sized(button, client.touch)).on_hover_text(prompt);
-            flow::record(ui, &format!("example:{label}"), response.rect);
-            if response.clicked() {
-                client.simple.composer = prompt.to_string();
-                client.simple.focus_composer = true;
+                let response = ui.add(touch::sized(button, client.touch)).on_hover_text(prompt);
+                flow::record(ui, &format!("example:{label}"), response.rect);
+                if response.clicked() {
+                    client.simple.composer = prompt.to_string();
+                    client.simple.focus_composer = true;
+                }
             }
-        }
-    });
+        });
+    }
     if let Some(missing) = setup_missing(backend) {
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
@@ -2782,9 +2847,9 @@ fn chief_now(
         ui.add_space(6.0);
         ui.label(look::text("The chief needs a quick answer", look::BODY, Weight::Medium, p.warning));
         let note = if since.is_some() {
-            "It asks something before it can start, such as a sign-in or a question about this folder. Answer it here; the chat comes back when it is done."
+            "Check the prompt below. You may need to sign in or confirm this folder before the chat can start."
         } else {
-            "It asks something of its own in its terminal. Answer it here, with the arrow keys and Enter, or Escape to leave it; the chat comes back when it is done."
+            "Use the arrow keys to choose an answer and press Enter to confirm. Press Escape to cancel."
         };
         ui.add(egui::Label::new(look::text(note, look::LABEL, Weight::Regular, look::Ink::of(&p).secondary)).wrap());
         ui.add_space(6.0);
@@ -2804,7 +2869,7 @@ fn chief_now(
     }
     if waits_for_heartbeat(session, &backend.plans()) {
         let reduce = reduce_motion(backend, client);
-        heartbeat_line(ui, now, reduce, &p);
+        heartbeat_line(ui, now, reduce, &p, session.status == AgentStatus::Working);
         return;
     }
     let Some(shown) = working_now(session, backend, client, now) else { return };
@@ -2812,11 +2877,24 @@ fn chief_now(
     working_beat(ui, client, reduce, now);
     working::line(ui, &shown, font(look::LABEL + 1.0), p.accent, look::Ink::of(&p).secondary, now, reduce);
     let ink = look::Ink::of(&p);
-    for line in now_lines(session.activity.as_ref()) {
+    let Some(activity) = session.activity.as_ref() else { return };
+    let agents = activity.threads.iter().filter(|thread| thread.running);
+    let count = agents.clone().count();
+    if let Some(line) = current_step(activity) {
         ui.horizontal(|ui| {
             ui.add_space(22.0);
             ui.add(egui::Label::new(look::text(line, look::META, Weight::Regular, ink.secondary)).truncate());
         });
+    }
+    if count > 0 {
+        let label = if count == 1 { "1 agent working".into() } else { format!("{count} agents working") };
+        egui::CollapsingHeader::new(look::text(label, look::META, Weight::Medium, ink.secondary))
+            .id_salt(("activity", &session.id))
+            .show(ui, |ui| {
+                for line in agents.map(agent_progress) {
+                    ui.add(egui::Label::new(look::text(line, look::META, Weight::Regular, ink.secondary)).truncate());
+                }
+            });
     }
 }
 
@@ -2832,7 +2910,7 @@ fn waits_for_heartbeat(session: &SessionRow, plans: &[crate::PlanRow]) -> bool {
             .is_some_and(|step| step.kind == ActivityKind::Wait),
         AgentStatus::Idle | AgentStatus::Done => {
             let thread = session.thread.as_deref().unwrap_or_default();
-            plans.iter().any(|row| row.status == PlanStatus::Open && shown(row) && row.thread == thread)
+            plans.iter().any(|row| row.status == PlanStatus::Open && row.approved && shown(row) && row.thread == thread)
         }
         _ => false,
     }
@@ -2843,15 +2921,14 @@ const PULSE_FRAME: std::time::Duration = std::time::Duration::from_millis(50);
 /// One beat of the pulse, in seconds.
 const PULSE_PERIOD: f64 = 2.4;
 
-/// "Waiting for the next heartbeat", after a dot that breathes and sends out a ring once a beat; still under reduced
-/// motion.
-fn heartbeat_line(ui: &mut egui::Ui, now: f64, reduce: bool, p: &Palette) {
+/// Explain what will resume the work without exposing the heartbeat mechanism.
+fn heartbeat_line(ui: &mut egui::Ui, now: f64, reduce: bool, p: &Palette, waiting: bool) {
     let ink = look::Ink::of(p);
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
         let c = rect.center();
         let painter = ui.painter();
-        if reduce {
+        if reduce || !waiting {
             painter.circle_filled(c, 3.5, p.accent);
         } else {
             let phase = (now / PULSE_PERIOD).fract() as f32;
@@ -2863,16 +2940,19 @@ fn heartbeat_line(ui: &mut egui::Ui, now: f64, reduce: bool, p: &Palette) {
             ui.ctx().request_repaint_after(PULSE_FRAME);
         }
         ui.add_space(4.0);
-        ui.label(look::text("Waiting for the next heartbeat", look::LABEL + 1.0, Weight::Regular, ink.secondary));
+        ui.label(look::text(
+            if waiting { "Waiting for updates from agents" } else { "The chief will check in automatically" },
+            look::LABEL + 1.0,
+            Weight::Regular,
+            ink.secondary,
+        ));
     });
 }
 
-/// What the chief does now, under its working line: its latest step, then each of its subagents at work with theirs.
-/// The terminal shows as much; between two of its messages this is what changes.
-fn now_lines(activity: Option<&atomics_core::projection::ActivityInfo>) -> Vec<String> {
+/// Keep the latest action visible and format per-agent details only when expanded.
+fn current_step(activity: &atomics_core::projection::ActivityInfo) -> Option<String> {
     use atomics_core::projection::ActivityKind;
-    let Some(activity) = activity else { return Vec::new() };
-    let step = activity.recent_tools.first().map(|step| match step.kind {
+    activity.recent_tools.first().map(|step| match step.kind {
         ActivityKind::Read => "Reading".to_string(),
         ActivityKind::Edit => "Editing".into(),
         ActivityKind::Run => "Running a command".into(),
@@ -2881,17 +2961,17 @@ fn now_lines(activity: Option<&atomics_core::projection::ActivityInfo>) -> Vec<S
         ActivityKind::Plan => "Updating the plan".into(),
         ActivityKind::Communicate => "Sending an update".into(),
         ActivityKind::Wait => "Waiting for agents".into(),
-        ActivityKind::Other => format!("Using {}", tool_name(&step.tool)),
-    });
-    let agents = activity.threads.iter().filter(|thread| thread.running).map(|thread| {
-        let who = if thread.kind.is_empty() { "A subagent".to_string() } else { format!("{} agent", thread.kind) };
-        let steps = if thread.steps == 1 { "1 step".to_string() } else { format!("{} steps", thread.steps) };
-        match thread.tool.as_deref() {
-            Some(tool) => format!("{who} · {steps} · {}…", tool_name(tool)),
-            None => format!("{who} · {steps}"),
-        }
-    });
-    step.into_iter().chain(agents).collect()
+        ActivityKind::Other => format!("Using {}", tool_name(&step.tool).replace('_', " ")),
+    })
+}
+
+fn agent_progress(thread: &atomics_core::projection::ThreadInfo) -> String {
+    let who = if thread.kind.is_empty() { "A subagent".to_string() } else { format!("{} agent", thread.kind) };
+    let steps = if thread.steps == 1 { "1 step".to_string() } else { format!("{} steps", thread.steps) };
+    match thread.tool.as_deref() {
+        Some(tool) => format!("{who} · {steps} · {}…", tool_name(tool)),
+        None => format!("{who} · {steps}"),
+    }
 }
 
 /// A tool's own name, without the MCP server it came from: `mcp__relay__get_ticket` is `get_ticket`.
@@ -3020,7 +3100,13 @@ fn bubble(ui: &mut egui::Ui, text: &str, state: Option<&str>, client: &Client) {
 fn said_by_you<'a>(text: &'a str, client: &Client) -> &'a str {
     let text =
         atomics_core::trace::chat_scope(text).and_then(|_| text.split_once('\n').map(|(_, body)| body)).unwrap_or(text);
-    client.simple.chat_plan.as_ref().and_then(|id| text.strip_prefix(&format!("[Plan {id}]\n"))).unwrap_or(text)
+    // The first board can still be in the workspace conversation before chat_plan is set.
+    let Some((line, body)) = text.split_once('\n') else { return text };
+    let Some(id) = line.strip_prefix("[Plan ").and_then(|line| line.strip_suffix(']')) else { return text };
+    let generated = id
+        .strip_prefix("plan-")
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+    if generated || client.simple.chat_plan.as_deref() == Some(id) { body } else { text }
 }
 
 /// The height of the row under a message where its time and actions show on hover.
@@ -3507,11 +3593,15 @@ pub(crate) fn composer_input(
     };
     let dragging = ui.input(|i| !i.raw.hovered_files.is_empty());
     let id = ui.scope_id().with("simple-composer");
-    let mut frame = look::chat_surface(&p);
+    let mut frame = look::card(&p).corner_radius(12);
+    let over = ui.rect_contains_pointer(rect);
+    let hover = crate::controls::hover_amount(ui, id, over);
+    frame.stroke.color = lerp(frame.stroke.color, p.accent, 0.46 * hover);
     if dragging {
         frame.stroke = Stroke::new(2.0, p.accent);
     }
     ui.painter().add(frame.paint(rect.shrink(frame.stroke.width)));
+    look::surface_edges(ui.painter(), rect.shrink(2.0), &p);
     let tools = rect.with_min_y(rect.bottom() - COMPOSER_TOOLS_HEIGHT).shrink2(vec2(8.0, 2.0));
     let side = if client.touch.is_some() { 44.0 } else { 36.0 };
     let send = Rect::from_center_size(pos2(tools.right() - side / 2.0, tools.center().y), vec2(side, side));
@@ -3538,14 +3628,15 @@ pub(crate) fn composer_input(
     let send_now = key.unwrap_or(false);
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("simple-composer-field").max_rect(field));
     child.set_clip_rect(ui.clip_rect().intersect(field));
+    child.visuals_mut().weak_text_color = Some(if dragging { p.accent } else { look::Ink::of(&p).secondary });
     let hint = if dragging {
-        "Drop to send it to the chief"
+        "Drop to review before sending"
     } else if !can_send {
         "This window can only watch"
     } else if let Some(hint) = hint {
         hint
     } else if chief.is_none() {
-        "Tell the chief what to do…"
+        "Ask a question or describe what you want to change…"
     } else {
         "Message the chief…"
     };
@@ -3610,7 +3701,7 @@ pub(crate) fn composer_input(
             ui.ctx().request_repaint();
         }
         ui.memory_mut(|memory| memory.set_focus_lock_filter(id, key_filter));
-        ui.painter().rect_stroke(rect, 8, Stroke::new(2.0, p.accent), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 12, Stroke::new(2.0, p.accent), StrokeKind::Inside);
         let help_width = if conversation { 520.0 } else { 470.0 };
         if tools.width() - stop_spacing >= help_width && client.touch.is_none() {
             look::paint(
@@ -3646,7 +3737,7 @@ pub(crate) fn composer_input(
             client.simple.focus_composer = true;
         }
     }
-    let ready = can_send && !client.simple.composer.trim().is_empty();
+    let ready = can_send && (conversation || !client.home.planning()) && !client.simple.composer.trim().is_empty();
     let mut send_ui = ui.new_child(egui::UiBuilder::new().id_salt("composer-send").max_rect(send));
     if !ready {
         send_ui.disable();
@@ -3659,9 +3750,16 @@ pub(crate) fn composer_input(
     let hover = crate::controls::hover_amount(ui, button.id, ready && button.hovered());
     let lift = if ready && button.is_pointer_button_down_on() { 0.26 } else { 0.14 * hover };
     let fill = if ready { lerp(p.accent, p.on_accent, lift) } else { lerp(p.raised, p.border, 0.8) };
-    painter.rect_filled(send, 6.0, fill);
+    let send = crate::controls::lifted_rect(ui, &button, send);
+    if ready {
+        painter.rect_filled(send.translate(vec2(0.0, 2.0)), 9.0, crate::theme::shade(95));
+    }
+    painter.rect_filled(send, 9.0, fill);
+    if ready {
+        look::surface_edges(painter, send, &p);
+    }
     if button.has_focus() {
-        painter.rect_stroke(send.expand(2.0), 7.0, Stroke::new(1.5, p.accent), StrokeKind::Outside);
+        painter.rect_stroke(send.expand(2.0), 10.0, Stroke::new(1.5, p.accent), StrokeKind::Outside);
     }
     let c = send.center();
     let ink = if ready { p.on_accent } else { p.quiet };
@@ -5080,7 +5178,10 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
             };
             let detail = match review.status {
                 TaskStatus::Planned if waiting > 0 => {
-                    format!("Starts after {waiting} remaining {}", if waiting == 1 { "task" } else { "tasks" })
+                    format!(
+                        "Starts after the remaining {}",
+                        if waiting == 1 { "task".into() } else { format!("{waiting} tasks") }
+                    )
                 }
                 TaskStatus::Planned => "Waiting for the reviewer to start".into(),
                 TaskStatus::Running => "Inspecting the integrated changes".into(),
@@ -5121,7 +5222,14 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
         needs(ui, index, backend, client);
         ui.add_space(12.0);
         if flow.rows.is_empty() {
-            ui.label(RichText::new("The plan has no tasks yet.").font(font(13.0)).color(p.simple_text(p.muted, 7.2)));
+            let message = if board.plan.is_open()
+                && chief.is_some_and(|s| s.status == AgentStatus::Working && chief_on_board(s, Some(&board.plan.id)))
+            {
+                "The chief is preparing the plan. Tasks will appear here."
+            } else {
+                "The plan has no tasks yet."
+            };
+            ui.label(RichText::new(message).font(font(13.0)).color(p.simple_text(p.muted, 7.2)));
             return;
         }
         if let Some(visible) = waves::filter(ui, &board.plan, client) {

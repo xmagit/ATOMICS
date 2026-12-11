@@ -97,6 +97,31 @@ pub fn frame(ui: &mut egui::Ui, platform: &mut impl Platform) {
     if let Some(delta) = crate::window_keys::take_board_step(ui.ctx()) {
         platform.draw(|backend, client, _| crate::boards::step(backend, client, delta));
     }
+    // Decide which composer belongs to this frame before drawing either bar. Reading
+    // home.shown from the previous frame made both bars appear (or both disappear) for a frame.
+    let ctx = ui.ctx().clone();
+    let (history_board, visible, completed, diff_open, start) = platform.draw(|backend, client, _| {
+        let hints = backend.view_hints();
+        let history_board = hints.plan_view
+            && hints.panel == PanelMode::Plan
+            && backend.plan_row(hints.selected_plan).is_some_and(|plan| plan.status != PlanStatus::Open);
+        // New work asked for the start screen: it takes the agents' place until the window goes elsewhere.
+        let asked = client.home.asked() && !history_board;
+        let visible = if history_board || asked { Vec::new() } else { backend.visible_sessions() };
+        let completed = if history_board || asked { 0 } else { fleet::finished(&ctx, backend).len() };
+        // The diff with nothing to show still shows beside agents, saying how to pick one; an empty window keeps
+        // its start screen.
+        let diff_open = !history_board
+            && hints.diff_open
+            && (hints.diff_target.is_some()
+                || client.pr_view.is_some()
+                || matches!(hints.panel, PanelMode::Plan | PanelMode::Tickets)
+                || !visible.is_empty()
+                || completed > 0);
+        let start = !history_board && visible.is_empty() && completed == 0 && !diff_open;
+        client.home.shown = start;
+        (history_board, visible, completed, diff_open, start)
+    });
     let touch = read(platform, |_, client| client.touch);
     egui::Panel::top("top")
         .exact_size(touch.map_or(34.0, |touch| touch.target + 10.0))
@@ -116,31 +141,12 @@ pub fn frame(ui: &mut egui::Ui, platform: &mut impl Platform) {
     let area = ui.available_rect_before_wrap();
     let nav_height = nav::height(touch);
     let tab_height = touch.map_or(TAB_HEIGHT, |touch| touch.target + 6.0);
-    let ctx = ui.ctx().clone();
-    let (layout, visible, history_board, sidebar_width, start, held) = read(platform, |backend, client| {
-        let hints = backend.view_hints();
-        let history_board = hints.plan_view
-            && hints.panel == PanelMode::Plan
-            && backend.plan_row(hints.selected_plan).is_some_and(|plan| plan.status != PlanStatus::Open);
-        // New work asked for the start screen: it takes the agents' place until the window goes elsewhere.
-        let asked = client.home.asked() && !history_board;
-        let visible = if history_board || asked { Vec::new() } else { backend.visible_sessions() };
-        let completed = if history_board || asked { 0 } else { fleet::finished(&ctx, backend).len() };
-        // The diff with nothing to show still shows beside agents, saying how to pick one; an empty window keeps
-        // its start screen.
-        let diff_open = !history_board
-            && hints.diff_open
-            && (hints.diff_target.is_some()
-                || client.pr_view.is_some()
-                || matches!(hints.panel, PanelMode::Plan | PanelMode::Tickets)
-                || !visible.is_empty()
-                || completed > 0);
+    let (layout, sidebar_width, held) = read(platform, |backend, client| {
         let config = backend.ui_config().layout;
         let sidebar_width = config.sidebar_width;
         let layout_config = LayoutConfig { diff_width: client.split, ..config };
         // The start screen shows while nothing does, and there the chief waits behind its composer, undocked, until
         // it works or the user asks for it. A finger's window keeps the chief where it was.
-        let start = !history_board && visible.is_empty() && completed == 0 && !diff_open;
         let held = start
             && client.touch.is_none()
             && backend.chief().open
@@ -166,12 +172,11 @@ pub fn frame(ui: &mut egui::Ui, platform: &mut impl Platform) {
         if client.typing && layout.diff == DiffPlacement::Full {
             layout = placed(false);
         }
-        (layout, visible, history_board, sidebar_width, start, held)
+        (layout, sidebar_width, held)
     });
 
     platform.laid_out(&layout);
     platform.draw(|_, client, _| {
-        client.home.shown = start;
         client.home.held = held;
         client.sidebar_hidden = !layout.sidebar;
         client.drawer &= client.sidebar_hidden;

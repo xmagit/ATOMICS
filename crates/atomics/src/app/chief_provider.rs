@@ -91,7 +91,11 @@ impl State {
     }
 
     pub(super) fn chief_command(&self, agent: ChiefAgent) -> Vec<String> {
-        let chief = &self.config.chief;
+        Self::chief_command_for(&self.config, agent)
+    }
+
+    fn chief_command_for(config: &Config, agent: ChiefAgent) -> Vec<String> {
+        let chief = &config.chief;
         if chief.agent == agent && !(agent != ChiefAgent::Claude && chief.command == ["claude"]) {
             return chief.command.clone();
         }
@@ -100,8 +104,7 @@ impl State {
             ChiefAgent::Cursor => &["agent", "cursor-agent"][..],
             _ => &[agent.name()],
         };
-        let program = self
-            .config
+        let program = config
             .agent(agent.name())
             .and_then(|a| a.command.first())
             .filter(|p| Path::new(p).file_name().and_then(|s| s.to_str()).is_some_and(|p| names.contains(&p)));
@@ -1016,12 +1019,15 @@ impl State {
             return;
         }
         self.chief_probe_at = Some(Instant::now());
-        let programs = ChiefAgent::ALL.map(|agent| (agent, self.chief_command(agent)));
+        let config = self.config.clone();
         let actions = self.action_tx.clone();
         std::thread::spawn(move || {
             let path = crate::setup::child_path().unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
-            let rows = programs
+            // Resolving Cursor's alternative program name may wait for the login shell.
+            // Never do that while holding the runtime lock.
+            let rows = ChiefAgent::ALL
                 .into_iter()
+                .map(|agent| (agent, Self::chief_command_for(&config, agent)))
                 .map(|(agent, command)| {
                     let models = match agent {
                         ChiefAgent::Claude => {

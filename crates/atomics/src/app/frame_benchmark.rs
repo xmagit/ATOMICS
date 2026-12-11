@@ -21,7 +21,7 @@ const SIZE: [f32; 2] = [1440.0, 900.0];
 fn desktop_frames() {
     let Some(report) = std::env::var_os("ATOMICS_FRAME_BENCH") else { return };
     tests::with_state("app::frame_benchmark::desktop_frames", |mut state, ctx| {
-        let mut csv = String::from("mode,action,frames,fps,work_p95_ms\n");
+        let mut csv = String::from("mode,action,frames,fps,work_p95_ms,work_max_ms,over_frame_budget\n");
         seed(&mut state);
         let mut app = desktop(state, ctx, UiMode::Full);
         let clock = Instant::now();
@@ -204,7 +204,10 @@ fn row(csv: &mut String, mode: &str, action: &str, elapsed: Duration, mut times:
     times.sort_by(f64::total_cmp);
     let frames = times.len();
     let p95 = if times.is_empty() { 0.0 } else { times[(frames - 1) * 95 / 100] };
-    writeln!(csv, "{mode},{action},{frames},{:.2},{p95:.3}", frames as f64 / elapsed.as_secs_f64()).unwrap();
+    let max = times.last().copied().unwrap_or_default();
+    let missed = times.iter().filter(|&&ms| ms > FRAME.as_secs_f64() * 1000.0).count();
+    writeln!(csv, "{mode},{action},{frames},{:.2},{p95:.3},{max:.3},{missed}", frames as f64 / elapsed.as_secs_f64())
+        .unwrap();
 }
 
 fn frame(ctx: &egui::Context, app: &mut App, clock: Instant, events: Vec<egui::Event>) -> f64 {
@@ -251,6 +254,8 @@ fn seed(state: &mut State) {
     state.sessions.push(chief);
     state.chief_open = true;
     state.selected_plan = 0;
+    // Explicitly select the populated board. The other fixtures are newer, empty plans.
+    state.plan_view = true;
     let mut plan = Plan {
         id: "cleanup".into(),
         goal: "# Clear the import queue\nMake ingestion restartable on a busy host.".into(),

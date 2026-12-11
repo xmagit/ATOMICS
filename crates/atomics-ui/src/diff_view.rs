@@ -448,8 +448,8 @@ pub fn show(
         ui.add_space(20.0);
         let text = match (&state.error, state.loading) {
             (Some(err), _) => format!("Could not diff: {err}"),
-            (None, true) => "Diffing against main…".to_string(),
-            (None, false) => "Nothing selected".to_string(),
+            (None, true) => "Comparing changes with main…".to_string(),
+            (None, false) => "Select a file to review its changes.".to_string(),
         };
         ui.label(egui::RichText::new(text).color(palette.muted));
         return action;

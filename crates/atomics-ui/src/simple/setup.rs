@@ -189,10 +189,11 @@ fn body(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) -> bool {
         });
     }
     ui.horizontal(|ui| {
-        let mut simple = true;
-        let response = ui.checkbox(&mut simple, RichText::new("Simple mode").font(font(13.0)));
+        ui.label("Simple mode");
+        let response = ui.button("Switch to Pro mode");
         flow::record(ui, "setup-simple", response.rect);
-        if response.on_hover_text(format!("This window's layout; {} switches too", mode_shortcut(ui))).changed() {
+        if response.on_hover_text(format!("Show boards and terminals in this window ({})", mode_shortcut(ui))).clicked()
+        {
             switch(backend, client, UiMode::Full);
             left = true;
         }

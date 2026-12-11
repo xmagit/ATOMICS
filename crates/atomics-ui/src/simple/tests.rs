@@ -604,7 +604,7 @@ fn the_rail_lists_a_chat_once_and_never_beside_its_board() {
 #[test]
 fn the_chief_at_work_shows_its_step_and_each_subagent_at_work() {
     use atomics_core::projection::{ActivityInfo, ActivityStep, ThreadInfo};
-    assert!(now_lines(None).is_empty());
+    assert_eq!(current_step(&ActivityInfo::default()), None);
     let thread = |kind: &str, running: bool, steps: u32, tool: Option<&str>| ThreadInfo {
         id: kind.into(),
         kind: kind.into(),
@@ -622,11 +622,12 @@ fn the_chief_at_work_shows_its_step_and_each_subagent_at_work() {
         ..Default::default()
     };
     assert_eq!(
-        now_lines(Some(&activity)),
-        ["Using get_ticket", "Explore agent · 12 steps · Grep…", "A subagent · 1 step"]
+        activity.threads.iter().filter(|t| t.running).map(agent_progress).collect::<Vec<_>>(),
+        ["Explore agent · 12 steps · Grep…", "A subagent · 1 step"]
     );
     let reading = ActivityInfo { recent_tools: vec![ActivityStep::from_tool("Read")], ..Default::default() };
-    assert_eq!(now_lines(Some(&reading)), ["Reading"]);
+    assert_eq!(current_step(&reading).as_deref(), Some("Reading"));
+    assert_eq!(current_step(&activity).as_deref(), Some("Using get ticket"));
 }
 
 #[test]
@@ -703,6 +704,9 @@ fn the_chief_waits_for_the_heartbeat_between_turns_of_open_work_and_in_atomics_w
         last_active: 0,
         sessions: Vec::new(),
     };
+    let mut pending = board(&thread, PlanStatus::Open);
+    pending.approved = false;
+    assert!(!waits_for_heartbeat(&chief(AgentStatus::Done, None), &[pending]));
     let open = [board(&thread, PlanStatus::Open)];
     assert!(waits_for_heartbeat(&chief(AgentStatus::Idle, None), &open));
     assert!(waits_for_heartbeat(&chief(AgentStatus::Working, Some("mcp__atomics__atomics_wait")), &open));
@@ -710,4 +714,12 @@ fn the_chief_waits_for_the_heartbeat_between_turns_of_open_work_and_in_atomics_w
     assert!(!waits_for_heartbeat(&chief(AgentStatus::Working, Some("Bash")), &open));
     assert!(!waits_for_heartbeat(&chief(AgentStatus::Idle, None), &[board(&thread, PlanStatus::Completed)]));
     assert!(!waits_for_heartbeat(&chief(AgentStatus::Idle, None), &[board("", PlanStatus::Open)]));
+}
+
+#[test]
+fn first_board_hides_generated_routing_but_keeps_user_headings() {
+    let client = Client::default();
+    assert_eq!(said_by_you("[Plan plan-0123456789abcdef0123456789abcdef]\nTea menu", &client), "Tea menu");
+    let heading = "[Plan A]\nTea menu";
+    assert_eq!(said_by_you(heading, &client), heading);
 }

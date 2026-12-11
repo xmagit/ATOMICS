@@ -805,8 +805,8 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                 .clicked();
         } else {
             dispatch_all = can_dispatch
-                && ui
-                    .add_enabled(ready > 0, touch::sized(egui::Button::new(format!("Dispatch ready ({ready})")), touch))
+                && ready > 0
+                && controls::primary(ui, format!("Dispatch ready ({ready})"), touch, &p)
                     .on_hover_text("Start every task whose dependencies are done")
                     .clicked();
             ui.label(RichText::new("Approved").color(p.success).size(12.0));
@@ -1032,18 +1032,18 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
         let sense = if focus.is_some() { Sense::click() } else { Sense::hover() };
         let scope = ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
             ui.style_mut().interaction.selectable_labels = false;
-            egui::Frame::new()
+            crate::simple::look::card(&p)
                 .fill(if on_screen { lerp(p.raised, p.accent, 0.07) } else { lerp(p.raised, p.control_hover(), hover) })
                 .stroke(stroke)
-                .corner_radius(crate::theme::RADIUS)
-                .inner_margin(egui::Margin::same(8))
+                .corner_radius(9)
+                .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     // Columns justify their children; card text needs ordinary word spacing.
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.set_width(ui.available_width());
                         let title = ui.add(
-                            egui::Label::new(RichText::new(&task.title).color(p.foreground).strong())
+                            egui::Label::new(RichText::new(&task.title).font(p.ui(14.0)).color(p.foreground).strong())
                                 .sense(Sense::click()),
                         );
                         if touch::reach(ui, title).clicked() {
@@ -1137,7 +1137,11 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                                 ui.label(RichText::new(note).color(p.muted).italics().size(11.0));
                             }
                         } else if let Some(note) = task.notes.last() {
-                            let response = ui.label(RichText::new(note).color(p.muted).italics().size(11.0));
+                            let response = if task.status == TaskStatus::Blocked {
+                                ui.label(RichText::new(note).color(p.warning).size(12.0))
+                            } else {
+                                ui.label(RichText::new(note).color(p.muted).italics().size(11.0))
+                            };
                             let earlier = task.notes.len() - 1;
                             if earlier > 0 {
                                 let plural = if earlier == 1 { "" } else { "s" };
@@ -1217,7 +1221,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                                     }
                                 }
                                 TaskStatus::Blocked if can_move => {
-                                    if touch::button(ui, touch, "Unblock").on_hover_text("Back to running").clicked() {
+                                    if touch::button(ui, touch, "Unblock").on_hover_text("Mark this task as running after fixing the blocker. This does not restart an exited agent.").clicked() {
                                         actions.push((task.id.clone(), "running"));
                                     }
                                 }
@@ -1283,18 +1287,15 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
             );
         });
     };
-    // A panel narrower than all the columns scrolls them sideways; only a panel too narrow for one whole
-    // column stacks the statuses as a phone does, so that no card is cut at the panel's edge.
-    let columns_fit = ui.available_width() >= MIN_COLUMN;
-    if !tasks.is_empty() && !touch::stacks(touch) && columns_fit {
-        egui::ScrollArea::horizontal().id_salt(("plan-board", &plan_id)).auto_shrink([false, false]).show(ui, |ui| {
-            let columns = TaskStatus::ALL.len();
-            let spacing = ui.spacing().item_spacing.x * (columns - 1) as f32;
-            // Whole points each: a column's own scroll area rounds its width up, and five of those would scroll sideways.
-            let column = ((ui.available_width() - spacing) / columns as f32).floor().max(MIN_COLUMN);
-            ui.set_width(column * columns as f32 + spacing);
-            ui.columns(TaskStatus::ALL.len(), |columns| {
-                for (column, status) in columns.iter_mut().zip(TaskStatus::ALL) {
+    // Empty lanes must not push blocked work or reviews off the right edge of a split window.
+    let statuses: Vec<_> =
+        TaskStatus::ALL.into_iter().filter(|status| tasks.iter().any(|task| task.status == *status)).collect();
+    let spacing = ui.spacing().item_spacing.x * statuses.len().saturating_sub(1) as f32;
+    let fits = ui.available_width() >= MIN_COLUMN * statuses.len() as f32 + spacing;
+    if !statuses.is_empty() && !touch::stacks(touch) && fits {
+        ui.scope(|ui| {
+            ui.columns(statuses.len(), |columns| {
+                for (column, status) in columns.iter_mut().zip(statuses) {
                     let count = tasks.iter().filter(|t| t.status == status).count();
                     heading(column, status, count);
                     column.add_space(4.0);
@@ -1311,7 +1312,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
             });
         });
     } else if !tasks.is_empty() {
-        // A phone, or a panel too narrow for one column, stacks the statuses that have tasks, one under the
+        // A phone or narrow panel stacks the statuses that have tasks, one under the
         // other, each card the panel's width. A phone's whole board scrolls already; a panel's statuses scroll here.
         let mut statuses = |ui: &mut egui::Ui| {
             for status in TaskStatus::ALL {

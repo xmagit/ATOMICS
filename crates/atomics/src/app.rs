@@ -109,7 +109,6 @@ mod workflow;
 mod worktrees;
 
 use chief::CHIEF_ALLOWED_TOOLS;
-use editor::save_png;
 use fleet::queue_note;
 
 const WORKTREE_REFRESH: Duration = Duration::from_secs(30);
@@ -1012,6 +1011,7 @@ struct Client {
     voice_tx: Sender<VoiceEvent>,
     voice_rx: Receiver<VoiceEvent>,
     screenshot: Option<Screenshot>,
+    captures: Vec<editor::Capture>,
     /// A debug build's synthetic pointer: one batch of events per frame, and whether its button is still down.
     pointer: (std::collections::VecDeque<Vec<egui::Event>>, bool),
 }
@@ -1060,6 +1060,7 @@ impl Client {
             keyboard_idle: false,
             voice_tx,
             voice_rx,
+            captures: Vec::new(),
             screenshot: options.screenshot.take().map(|path| Screenshot {
                 path,
                 at: options.screenshot_delay as f64,
@@ -2149,17 +2150,14 @@ impl Desktop<'_> {
                     if !crate::qa_background() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
                     let path = paths::expand(&path);
-                    let reply = reply.clone();
-                    ctx.request_screenshot(move |image| {
-                        let response = match save_png(&path, &image) {
-                            Ok(()) => ControlResponse::ok(json!({ "path": path, "size": image.size })),
+                    self.client.capture(ctx, path.clone(), move |result| {
+                        let response = match result {
+                            Ok(size) => ControlResponse::ok(json!({ "path": path, "size": size })),
                             Err(err) => ControlResponse::error(format!("{err:#}")),
                         };
                         let _ = reply.send(ControlOutcome::Done(response));
                     });
-                    ctx.request_repaint();
                 }
                 ClientEvent::ConfigChanged => self.palette().apply(ctx, &SystemFonts),
                 ClientEvent::Viewport(command) => ctx.send_viewport_cmd(command),
