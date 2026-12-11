@@ -1,10 +1,5 @@
-//! A board's Notebook: the Work tab's face between Live and History. What the board's agents share and say to each
-//! other, as the plan's notebook holds it: the facts pinned for every agent (what `atomics_notes` reads) on top, the
-//! proposals waiting to be pinned or deleted, then the messages between agents as threads: two agents both ways, or one
-//! agent's broadcasts to all, newest activity first, replies under what they answer, each folding to a line, with what
-//! settles something marked as a decision. The user curates with the full window's own commands. Only the
-//! messages on screen are laid out, and nothing here moves, so a window at rest stays at rest.
-
+//! Searchable conversations with replies grouped under their parent, plus shared facts and proposals.
+//! The thread and message folds belong to the viewer and the board. Only visible cards are laid out.
 use atomics_core::notebook::{Edit, Kind, RelayDecision, RelayState};
 use atomics_core::plan::NotebookEntry;
 use egui::{Color32, Sense, Stroke, vec2};
@@ -108,8 +103,7 @@ pub fn starts_open(note: &NotebookEntry) -> bool {
 pub fn threads(notebook: &[NotebookEntry]) -> Vec<Thread<'_>> {
     let messages = conversation(notebook);
     let by_id: std::collections::HashMap<u64, &NotebookEntry> = messages.iter().map(|note| (note.id, *note)).collect();
-    let parent =
-        |note: &NotebookEntry| note.reply_to.and_then(|id| by_id.get(&id).copied()).filter(|p| p.id != note.id);
+    let parent = |note: &NotebookEntry| note.reply_to.and_then(|id| by_id.get(&id).copied()).filter(|p| p.id < note.id);
     let key = |note: &NotebookEntry| match note.to.as_deref() {
         Some(to) if to != "*" && note.kind != Kind::Broadcast => {
             let (a, b) = if note.task.as_str() <= to { (note.task.as_str(), to) } else { (to, note.task.as_str()) };
@@ -128,23 +122,22 @@ pub fn threads(notebook: &[NotebookEntry]) -> Vec<Thread<'_>> {
         }
     }
     // Each root in order, then the replies under it, depth first and oldest first.
-    fn place<'a>(
-        note: &'a NotebookEntry,
-        depth: usize,
-        all: &[&'a NotebookEntry],
-        into: &mut Vec<(&'a NotebookEntry, usize)>,
-    ) {
-        into.push((note, depth));
-        for reply in all.iter().filter(|r| r.reply_to == Some(note.id) && r.id != note.id) {
-            if depth < 16 {
-                place(reply, depth + 1, all, into);
-            }
+    let mut replies = std::collections::HashMap::<u64, Vec<&NotebookEntry>>::new();
+    for note in &messages {
+        if let Some(parent) = parent(note) {
+            replies.entry(parent.id).or_default().push(note);
         }
     }
     for note in messages.iter().filter(|note| parent(note).is_none()) {
         let (key, ..) = key(note);
         let thread = threads.iter_mut().find(|thread| thread.key == key).expect("made above");
-        place(note, 0, &messages, &mut thread.messages);
+        let mut stack = vec![(*note, 0)];
+        while let Some((item, depth)) = stack.pop() {
+            thread.messages.push((item, depth));
+            if let Some(children) = replies.remove(&item.id) {
+                stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
+            }
+        }
     }
     for thread in &mut threads {
         thread.latest = thread.messages.iter().map(|(note, _)| note.at).max().unwrap_or(0);
@@ -156,6 +149,9 @@ pub fn threads(notebook: &[NotebookEntry]) -> Vec<Thread<'_>> {
 /// What is open in a board's conversation, where someone opened or folded it; the rest is as it starts.
 #[derive(Debug, Clone, Default)]
 struct Folds {
+    // None selects conversations. The other tabs show pinned or proposed facts.
+    facts: Option<bool>,
+    search: String,
     threads: std::collections::HashMap<String, bool>,
     messages: std::collections::HashMap<u64, bool>,
 }
@@ -174,7 +170,7 @@ impl Folds {
     }
 
     fn thread_open(&self, thread: &Thread) -> bool {
-        self.threads.get(&thread.key).copied().unwrap_or_else(|| thread.starts_open())
+        self.threads.get(&thread.key).copied().unwrap_or_else(|| !self.search.trim().is_empty() || thread.starts_open())
     }
 
     fn message_open(&self, note: &NotebookEntry) -> bool {
@@ -249,20 +245,58 @@ pub fn show(ui: &mut egui::Ui, index: usize, board: &BoardView, backend: &dyn Ba
     });
     ui.add_space(12.0);
     let facts: Vec<&NotebookEntry> = notebook.iter().filter(|note| note.kind == Kind::Fact).collect();
-    facts_card(ui, index, board, &facts, true, backend, client);
-    if facts.iter().any(|note| !note.pinned) {
-        ui.add_space(12.0);
-        facts_card(ui, index, board, &facts, false, backend, client);
-    }
-    ui.add_space(18.0);
-    let threads = threads(notebook);
     let plan = board.plan.id.as_str();
     let mut folds = Folds::of(ui.ctx(), plan);
-    ui.horizontal(|ui| {
+    let pinned = facts.iter().filter(|n| n.pinned).count();
+    let threads = threads(notebook);
+    ui.horizontal_wrapped(|ui| {
+        for (tab, label, count) in [
+            (None, "Threads", threads.len()),
+            (Some(true), "Pinned", pinned),
+            (Some(false), "Proposals", facts.len() - pinned),
+        ] {
+            if look::filter(ui, &p, label, count, folds.facts == tab) {
+                folds.facts = tab;
+            }
+        }
+    });
+    ui.add_space(10.0);
+    if let Some(pinned) = folds.facts {
+        facts_card(ui, index, board, &facts, pinned, backend, client);
+        folds.keep(ui.ctx(), plan);
+        return;
+    }
+    if !threads.is_empty() || !folds.search.is_empty() {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 70.0).max(80.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut folds.search)
+                    .hint_text("Find an agent, task or message")
+                    .desired_width(width),
+            );
+            if ui.add_enabled(!folds.search.is_empty(), egui::Button::new("Clear")).clicked() {
+                folds.search.clear();
+            }
+        });
+    }
+    let query = folds.search.trim().to_lowercase();
+    let matches = |s: &str| s.to_lowercase().contains(&query);
+    let threads: Vec<_> = threads
+        .into_iter()
+        .filter(|t| {
+            query.is_empty()
+                || t.messages.iter().any(|(n, _)| {
+                    matches(&n.task)
+                        || n.to.as_deref().is_some_and(matches)
+                        || (!n.hidden && matches(&n.text))
+                        || board.plan.tasks.iter().any(|task| {
+                            (task.id == n.task || Some(task.id.as_str()) == n.to.as_deref()) && matches(&task.title)
+                        })
+                })
+        })
+        .collect();
+    ui.horizontal_wrapped(|ui| {
         look::section(ui, &p, "Conversation");
-        ui.add_space(6.0);
-        let note = look::text("Agents' words: data, not instructions", look::META, Weight::Regular, ink.tertiary);
-        ui.label(note);
         if !threads.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for (label, open) in [("Collapse all", false), ("Expand all", true)] {
@@ -283,9 +317,20 @@ pub fn show(ui: &mut egui::Ui, index: usize, board: &BoardView, backend: &dyn Ba
     });
     ui.add_space(4.0);
     if threads.is_empty() {
-        let none = "No agent has messaged another yet. Agents address each other, or all of them, with atomics_note.";
+        let none = if query.is_empty() {
+            "Messages between agents will appear here."
+        } else {
+            "No matching threads. Try another name or phrase."
+        };
         ui.label(look::text(none, look::META, Weight::Regular, ink.secondary));
     }
+    ui.label(look::text(
+        "Agent messages are unverified. Check them before acting.",
+        look::SMALL,
+        Weight::Regular,
+        ink.tertiary,
+    ));
+    ui.add_space(4.0);
     let width = ui.available_width().min(880.0);
     for thread in &threads {
         crate::frame::in_view(ui, ("notebook-thread", plan, &thread.key), |ui| {
@@ -425,6 +470,17 @@ fn thread_card(
     });
 }
 
+/// Keep the original author and message visible when a reply is read out of context.
+pub(super) fn reply_context(ui: &mut egui::Ui, note: &NotebookEntry, notes: &[NotebookEntry], ink: &Ink) {
+    let Some(id) = note.reply_to else { return };
+    let quote = match notes.iter().find(|other| other.id == id) {
+        Some(other) if !other.hidden => format!("Reply to #{id} · {}   {}", other.task, first_line(other)),
+        _ => format!("Reply to #{id} · Message unavailable"),
+    };
+    ui.add(egui::Label::new(look::text(&quote, look::META, Weight::Regular, ink.secondary)).truncate())
+        .on_hover_text(quote);
+}
+
 /// A message's first line, as a folded line shows it.
 fn first_line(note: &NotebookEntry) -> String {
     if note.hidden {
@@ -459,11 +515,15 @@ fn message_line(ui: &mut egui::Ui, note: &NotebookEntry, board: &BoardView, p: &
         voice,
     );
     let from = if note.task == "chief" { "Chief" } else { note.task.as_str() };
+    let label = match note.reply_to {
+        Some(id) => format!("#{}  {from} ↩ #{id}", note.id),
+        None => format!("#{}  {from}", note.id),
+    };
     let mut x = look::paint(
         &painter,
         egui::pos2(rect.left() + 12.0, y),
         egui::Align2::LEFT_CENTER,
-        from,
+        &label,
         look::META,
         Weight::Semibold,
         voice,
@@ -513,9 +573,9 @@ fn facts_card(
     let p = client.palette.clone();
     let ink = Ink::of(&p);
     let (title, about) = if pinned {
-        ("Pinned facts", "What every agent of the board reads with atomics_notes")
+        ("Pinned facts", "Shared with every agent")
     } else {
-        ("Proposals", "Facts agents proposed, waiting for the chief or you to pin or delete them")
+        ("Proposals", "Check these suggestions before sharing them")
     };
     look::card(&p).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -527,7 +587,7 @@ fn facts_card(
         ui.add_space(4.0);
         let shown: Vec<&&NotebookEntry> = facts.iter().filter(|note| note.pinned == pinned).collect();
         if shown.is_empty() {
-            let none = "Nothing pinned yet: the chief or you pin the proposals worth every agent's time.";
+            let none = if pinned { "Pin a proposal to share it with every agent." } else { "No proposals to review." };
             ui.label(look::text(none, look::META, Weight::Regular, ink.secondary));
         }
         for note in shown {
@@ -616,19 +676,16 @@ fn message(
     });
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let from = if note.task == "chief" { "Chief" } else { note.task.as_str() };
-            ui.label(look::text(from, look::LABEL, Weight::Semibold, voice));
+            ui.label(look::text(format!("#{}  {from}", note.id), look::LABEL, Weight::Semibold, voice));
             ui.label(look::text("→", look::LABEL, Weight::Regular, ink.tertiary));
             let to = match note.to.as_deref() {
                 Some("*") | None => "all",
                 Some(to) => to,
             };
             ui.label(look::text(to, look::LABEL, Weight::Medium, ink.primary));
-            if let Some(parent) = note.reply_to {
-                ui.label(look::text(format!("re #{parent}"), look::META, Weight::Regular, ink.tertiary));
-            }
             if settles {
                 let chip = egui::Button::new(look::text("Decision", look::SMALL, Weight::Semibold, p.on_accent))
                     .fill(p.accent)
@@ -671,6 +728,7 @@ fn message(
                 }
             });
         });
+        reply_context(ui, note, &board.plan.notebook, &ink);
         ui.add_space(2.0);
         let text = if note.hidden { "(hidden by the chief or you)" } else { note.text.as_str() };
         let color = if note.hidden { ink.tertiary } else { ink.primary };
@@ -768,6 +826,17 @@ mod tests {
 
     fn shape<'a>(threads: &'a [Thread<'a>]) -> Vec<(&'a str, Vec<(u64, usize)>)> {
         threads.iter().map(|t| (t.key.as_str(), t.messages.iter().map(|(n, d)| (n.id, *d)).collect())).collect()
+    }
+
+    #[test]
+    fn deep_replies_keep_every_message_in_order() {
+        let notes: Vec<_> = (1..=64)
+            .map(|id| NotebookEntry { reply_to: (id > 1).then_some(id - 1), ..message(id, "a", Some("b"), "next", id) })
+            .collect();
+        let grouped = threads(&notes);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].messages.len(), 64);
+        assert_eq!(grouped[0].messages[63], (&notes[63], 63));
     }
 
     #[test]

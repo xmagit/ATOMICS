@@ -548,8 +548,8 @@ fn send_fills_with_the_accent_only_with_something_to_send() {
 }
 
 #[test]
-fn approve_plan_fills_with_the_accent_and_writes_on_accent() {
-    super::tests::with_app("app::board_tests::approve_plan_fills_with_the_accent_and_writes_on_accent", |app, ctx| {
+fn approve_and_start_uses_the_accent() {
+    super::tests::with_app("app::board_tests::approve_and_start_uses_the_accent", |app, ctx| {
         populate(app);
         app.runtime.plans[0].approved = false;
         let p = app.palette().clone();
@@ -572,10 +572,10 @@ fn approve_plan_fills_with_the_accent_and_writes_on_accent() {
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                egui::epaint::Shape::Text(text) if text.galley.text() == "Approve plan" => Some(text.clone()),
+                egui::epaint::Shape::Text(text) if text.galley.text() == "Approve and start" => Some(text.clone()),
                 _ => None,
             })
-            .expect("an unapproved plan shows Approve plan");
+            .expect("an unapproved plan shows Approve and start");
         assert!(label.galley.job.sections.iter().all(|section| section.format.color == p.on_accent));
         let filled = output.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::epaint::Shape::Rect(rect)

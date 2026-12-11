@@ -176,6 +176,20 @@ pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
     ui.add_space(1.0);
 }
 
+/// A short filter strip shared by the notebook and run log.
+pub fn filter(ui: &mut egui::Ui, p: &Palette, label: &str, count: usize, active: bool) -> bool {
+    let ink = Ink::of(p);
+    let color = if active { ink.primary } else { ink.secondary };
+    let label = text(format!("{label}  {count}"), META, Weight::Medium, color);
+    let mut button = egui::Button::new(label).corner_radius(8).min_size(egui::vec2(0.0, 29.0));
+    if active {
+        button = button
+            .fill(crate::theme::lerp(p.raised, p.accent, 0.16))
+            .stroke(egui::Stroke::new(1.0, crate::theme::lerp(p.border, p.accent, 0.55)));
+    }
+    ui.add(button).clicked()
+}
+
 /// An elliptical falloff, drawn as a single mesh so the edges stay smooth at any zoom.
 fn glow(painter: &egui::Painter, center: Pos2, radii: egui::Vec2, color: Color32) {
     let mut mesh = egui::Mesh::default();

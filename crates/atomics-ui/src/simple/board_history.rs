@@ -22,10 +22,32 @@ use atomics_core::plan::Verdict;
 /// What one client holds of a board's History.
 #[derive(Debug, Clone, Default)]
 pub struct View {
+    plan: String,
+    filter: Filter,
+    reveal: bool,
     /// The timeline's entries open to their whole text, by key.
     pub open: HashSet<String>,
     /// The two whose exchanges alone the timeline lists.
     pub pair: Option<(Party, Party)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Filter {
+    #[default]
+    All,
+    Messages,
+    Reports,
+    Overview,
+}
+
+impl Filter {
+    fn includes(self, entry: &Entry) -> bool {
+        match self {
+            Self::Messages => matches!(entry.what, What::AgentMessage(_) | What::Message),
+            Self::Reports => matches!(entry.what, What::Report(_)),
+            Self::All | Self::Overview => true,
+        }
+    }
 }
 
 /// The switch's width and height.
@@ -33,7 +55,7 @@ pub const SWITCH: egui::Vec2 = vec2(234.0, 28.0);
 
 /// What the Work tab shows of a board: Live, its flow; Notebook, what its agents share and say to each other;
 /// History, its run log.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Face {
     #[default]
     Live,
@@ -121,12 +143,11 @@ fn log_of(ctx: &egui::Context, backend: &dyn Backend, board: &BoardView, trace: 
 pub fn show(ui: &mut egui::Ui, index: usize, board: &BoardView, backend: &dyn Backend, client: &mut Client) {
     let p = client.palette.clone();
     let ink = Ink::of(&p);
+    if std::mem::take(&mut client.simple.run.reveal) {
+        ui.scroll_to_cursor(Some(egui::Align::Min));
+    }
     let trace = backend.shared_trace();
     let log = log_of(ui.ctx(), backend, board, &trace);
-    let sessions = backend.sessions();
-    let subagents = run_log::subagents(&board.plan, |id| {
-        sessions.iter().find(|s| s.id == id && board.plan.is_open()).and_then(|s| s.activity.as_ref())
-    });
     ui.add_space(4.0);
     let line = ui.label(look::text(log.summary.line(), look::LABEL, Weight::Regular, ink.primary));
     flow::record(ui, "history:summary", line.rect);
@@ -135,6 +156,37 @@ pub fn show(ui: &mut egui::Ui, index: usize, board: &BoardView, backend: &dyn Ba
          A task keeps only its latest report.",
     );
     ui.add_space(12.0);
+    let run = &mut client.simple.run;
+    if run.plan != board.plan.id {
+        *run = View { plan: board.plan.id.clone(), ..Default::default() };
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (filter, label) in [
+            (Filter::All, "All"),
+            (Filter::Messages, "Messages"),
+            (Filter::Reports, "Reports"),
+            (Filter::Overview, "Pairs"),
+        ] {
+            let count = if filter == Filter::Overview {
+                log.pairs.len()
+            } else {
+                log.entries.iter().filter(|e| filter.includes(e)).count()
+            };
+            if look::filter(ui, &p, label, count, run.filter == filter && run.pair.is_none()) {
+                run.filter = filter;
+                run.pair = None;
+            }
+        }
+    });
+    ui.add_space(10.0);
+    if run.filter != Filter::Overview {
+        timeline(ui, index, &log, board, backend, client);
+        return;
+    }
+    let sessions = backend.sessions();
+    let subagents = run_log::subagents(&board.plan, |id| {
+        sessions.iter().find(|s| s.id == id && board.plan.is_open()).and_then(|s| s.activity.as_ref())
+    });
     let width = ui.available_width();
     if width >= WIDE {
         let gap = 14.0;
@@ -165,8 +217,6 @@ pub fn show(ui: &mut egui::Ui, index: usize, board: &BoardView, backend: &dyn Ba
         ui.add_space(12.0);
         coordination(ui, index, board, backend, client);
     }
-    ui.add_space(18.0);
-    timeline(ui, index, &log, board, backend, client);
 }
 
 /// A party's name as the History says it.
@@ -318,7 +368,10 @@ fn pair_row(ui: &mut egui::Ui, pair: &Pair, most: usize, board: &BoardView, clie
     if response.clicked() {
         let picked = (pair.a.clone(), pair.b.clone());
         let run = &mut client.simple.run;
-        run.pair = (run.pair.as_ref() != Some(&picked)).then_some(picked);
+        run.pair = Some(picked);
+        run.filter = Filter::All;
+        run.reveal = true;
+        ui.ctx().request_repaint();
     }
 }
 
@@ -694,7 +747,7 @@ pub fn ago(at: u64, now: u64) -> String {
 fn timeline(ui: &mut egui::Ui, index: usize, log: &Log, board: &BoardView, backend: &dyn Backend, client: &mut Client) {
     let p = client.palette.clone();
     let ink = Ink::of(&p);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         look::section(ui, &p, "Timeline");
         if let Some((a, b)) = client.simple.run.pair.clone() {
             ui.add_space(8.0);
@@ -708,8 +761,12 @@ fn timeline(ui: &mut egui::Ui, index: usize, log: &Log, board: &BoardView, backe
     });
     ui.add_space(4.0);
     let pair = client.simple.run.pair.clone();
+    let filter = client.simple.run.filter;
     let holds = |entry: &Entry| {
-        pair.as_ref().is_none_or(|(a, b)| (entry.from == *a && entry.to == *b) || (entry.from == *b && entry.to == *a))
+        filter.includes(entry)
+            && pair
+                .as_ref()
+                .is_none_or(|(a, b)| (entry.from == *a && entry.to == *b) || (entry.from == *b && entry.to == *a))
     };
     let mut any = false;
     let mut earlier = false;
@@ -782,7 +839,10 @@ fn row(ui: &mut egui::Ui, index: usize, entry: &Entry, board: &BoardView, backen
         ink.primary,
     );
     x = (x + 150.0).max(to.right() + 12.0);
-    let word = entry.what.word(&entry.to);
+    let mut word = entry.what.word(&entry.to);
+    if let Some(id) = entry.key.strip_prefix("note:").and_then(|id| id.parse::<u64>().ok()) {
+        word.push_str(&format!(" #{id}"));
+    }
     let kind = look::paint(
         &painter,
         pos2(x, top),
@@ -843,6 +903,10 @@ fn details(
     let ink = Ink::of(&p);
     egui::Frame::new().inner_margin(egui::Margin { left: 64, right: 30, top: 2, bottom: 10 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        let note = entry.key.strip_prefix("note:").and_then(|id| id.parse::<u64>().ok());
+        if let Some(message) = board.plan.notebook.iter().find(|n| Some(n.id) == note) {
+            super::notebook::reply_context(ui, message, &board.plan.notebook, &ink);
+        }
         if entry.text.trim().is_empty() {
             ui.label(look::text("It said nothing more.", look::META, Weight::Regular, ink.tertiary));
         } else if entry.agent {
@@ -865,7 +929,6 @@ fn details(
             ui.add_space(4.0);
             ui.label(look::text(format!("Why: {reason}"), look::META, Weight::Regular, ink.secondary));
         }
-        let note = entry.key.strip_prefix("note:").and_then(|id| id.parse::<u64>().ok());
         if let (What::AgentMessage(Relay::Held), Some(id)) = (&entry.what, note) {
             let decide =
                 |decision| Command::Coordination { plan: index, edit: Edit::Relay { id, decision, note: None } };

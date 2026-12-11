@@ -5110,12 +5110,9 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
         });
         child.add_space(12.0);
     }
-    let mut scroll =
-        egui::ScrollArea::vertical().id_salt(("simple-flow-scroll", &board.plan.id)).auto_shrink([false, false]);
-    if std::mem::take(&mut client.simple.reveal_inbox) {
-        scroll = scroll.vertical_scroll_offset(0.0);
-    }
-    scroll.show(&mut child, |ui| {
+    // Keep navigation in reach even at the bottom of a long conversation.
+    {
+        let ui = &mut child;
         // Where the tasks stand, and beside it the switch between the board live and its History.
         let width = ui.available_width();
         let gap = 16.0;
@@ -5138,6 +5135,14 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
             board_history::switch(ui, client);
         });
         ui.add_space(4.0);
+    }
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(("simple-flow-scroll", &board.plan.id, client.simple.face))
+        .auto_shrink([false, false]);
+    if std::mem::take(&mut client.simple.reveal_inbox) {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    scroll.show(&mut child, |ui| {
         let outputs = board.plan.outputs();
         if !outputs.is_empty() {
             crate::output::strip(ui, &outputs, &p);
@@ -5179,6 +5184,8 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
             });
         }
         if let Some(review) = board.plan.tasks.iter().find(|task| task.id == atomics_core::plan::REVIEW_TASK) {
+            let skipped = review.report.is_none()
+                && review.notes.iter().any(|note| note == atomics_core::plan::NOTHING_TO_REVIEW);
             let waiting = board.plan.tasks.iter().filter(|t| t.id != review.id && t.status != TaskStatus::Done).count();
             let (label, color) = match review.status {
                 TaskStatus::Planned => ("Final review queued", p.muted),
@@ -5190,6 +5197,7 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
                 }
                 TaskStatus::Review => ("Review verdict ready", p.warning),
                 TaskStatus::Blocked => ("Final review blocked", p.warning),
+                TaskStatus::Done if skipped => ("No review needed", p.success),
                 TaskStatus::Done => ("Final review passed", p.success),
             };
             let detail = match review.status {
@@ -5203,6 +5211,7 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
                 TaskStatus::Running => "Inspecting the integrated changes".into(),
                 TaskStatus::Review => "The chief is assessing the verdict".into(),
                 TaskStatus::Blocked => "The review needs a follow-up".into(),
+                TaskStatus::Done if skipped => "All tasks finished without changes".into(),
                 TaskStatus::Done => "The chief accepted the reviewer’s verdict".into(),
             };
             let active = review.status != TaskStatus::Planned;
@@ -5780,12 +5789,12 @@ pub fn phone_top(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &
     }
 }
 
-mod board_history;
+pub(crate) mod board_history;
 mod history;
 pub mod look;
 pub(crate) mod model;
 mod new_plan;
-mod notebook;
+pub(crate) mod notebook;
 mod prose;
 mod setup;
 mod waves;

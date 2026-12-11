@@ -1,8 +1,6 @@
 use super::*;
 
-/// The final review's note when no task changed anything.
-pub(super) const NOTHING_TO_REVIEW: &str =
-    "Nothing to review: every task in this plan finished without changes, so no reviewer was started.";
+pub(super) use atomics_core::plan::NOTHING_TO_REVIEW;
 
 /// How long a readiness check that could not tell waits before it runs again.
 const INTEGRATION_RETRY: Duration = Duration::from_secs(30);

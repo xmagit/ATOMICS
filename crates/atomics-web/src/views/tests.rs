@@ -696,6 +696,24 @@ fn the_shell_follows_the_screen() {
 }
 
 #[test]
+fn pro_board_can_approve_and_start_in_one_click() {
+    for size in [PHONE, WIDE] {
+        let (ctx, mut world, mut client, mut view) = live_with(fake_host::many_plans());
+        let shown = settled(&ctx, &mut world, &mut client, &mut view, size);
+        let start = on(&shown, "Approve and start");
+        assert!(has(&shown, "Approve plan"));
+        drawn(&ctx, &mut world, &mut client, &mut view, size, click(start));
+        let sent = world.sent();
+        let mut approvals = sent.iter().filter_map(|m| match m {
+            Message::PlanCommand(c) if c.plan.as_deref() == Some("p1") => Some(&c.action),
+            _ => None,
+        });
+        assert!(matches!(approvals.next(), Some(atomics_core::ops::PlanAction::ApproveAndStart)));
+        assert!(approvals.next().is_none());
+    }
+}
+
+#[test]
 fn a_page_of_many_plans_opens_on_the_open_plan_with_its_board() {
     let (ctx, mut world, mut client, mut view) = live_with(fake_host::many_plans());
     let shown = settled(&ctx, &mut world, &mut client, &mut view, WIDE);
