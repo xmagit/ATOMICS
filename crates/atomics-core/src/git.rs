@@ -245,6 +245,10 @@ fn collect_output<T: Send + 'static>(
         command.stdin(Stdio::piped());
     }
     let (stdout, out_writer) = UnixStream::pair()?;
+    // A capped reader can finish before the waiting thread stops the producer.
+    // Keep the socket open until exit so a concurrent write cannot turn the cap
+    // into an EPIPE error reported as an ordinary nonzero process exit.
+    let _stdout_guard = stdout.try_clone()?;
     let (mut stderr, err_writer) = UnixStream::pair()?;
     command.stdout(OwnedFd::from(out_writer.try_clone()?)).stderr(OwnedFd::from(err_writer.try_clone()?));
     let close_writers = || {
@@ -4284,10 +4288,22 @@ pub(crate) mod tests {
 
     #[test]
     fn host_policy_caps_output_before_the_producer_finishes() {
-        let output =
-            output_limited(Command::new("yes"), &["bounded stream"], None, Duration::from_secs(5), 257).unwrap();
-        assert!(output.status.success());
-        assert_eq!(output.stdout.len(), 257);
+        for _ in 0..8 {
+            let output =
+                output_limited(Command::new("yes"), &["bounded stream"], None, Duration::from_secs(5), 257).unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout.len(), 257);
+        }
+    }
+
+    #[test]
+    fn host_policy_preserves_an_unsuccessful_producer_exit() {
+        let args = ["-c", "printf partial; exit 7"];
+        let mut producer = Command::new("sh");
+        producer.args(args);
+        let output = output_limited(producer, &args, None, Duration::from_secs(5), 257).unwrap();
+        assert_eq!(output.status.code(), Some(7));
+        assert_eq!(output.stdout, b"partial");
     }
 
     #[test]
