@@ -164,14 +164,14 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &mut C
     let top = rect.top() + ((rect.height() - content_h) * 0.38).max(24.0);
     let left = rect.center().x - column_width / 2.0;
     if top - rect.top() >= 78.0 {
-        look::welcome_mark(ui, pos2(rect.center().x, top - 40.0), &p);
+        look::welcome_mark(ui, rect, pos2(rect.center().x, top - 40.0), &p);
     }
     look::paint(
         ui.painter(),
         pos2(rect.center().x, top + 30.0),
         Align2::CENTER_BOTTOM,
         "Start work with the chief",
-        look::DISPLAY,
+        if column_width >= 440.0 { 28.0 } else { look::DISPLAY },
         Weight::Semibold,
         ink.primary,
     );
@@ -230,8 +230,8 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &mut C
         pos2(left, heading),
         Align2::LEFT_TOP,
         "Continue recent boards…",
-        look::SMALL,
-        Weight::Medium,
+        look::META,
+        Weight::Semibold,
         ink.secondary,
     );
     let gap = 10.0;
@@ -278,24 +278,47 @@ fn board_card(
     look::surface_edges(ui.painter(), rect, p);
     crate::controls::feedback(ui, rect, &response, 10.0, p);
     let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
-    simple::plan_mark(&painter, pos2(rect.left() + 18.0, rect.top() + 22.0), row, p);
-    let width = rect.width() - 48.0;
-    let title = crate::flow::truncated(&painter, &simple::goal(&row.goal), font(look::LABEL), ink.primary, width);
-    painter.galley(pos2(rect.left() + 34.0, rect.top() + 22.0 - title.size().y / 2.0), title, ink.primary);
-    let (mut detail, color) = simple::plan_detail(backend, index, row, false, p);
-    if let Some(ago) = last_active(row, backend) {
-        detail.push_str(&format!(" · {ago}"));
-    }
+    let (detail, color) = simple::plan_detail(backend, index, row, false, p);
+    let mark = pos2(rect.left() + 24.0, rect.center().y - 2.0);
+    painter.circle_filled(mark, 13.0, color.gamma_multiply(0.10));
+    painter.circle_stroke(mark, 13.0, Stroke::new(1.0, color.gamma_multiply(0.20)));
+    simple::plan_mark(&painter, mark, row, p);
+    let left = rect.left() + 46.0;
+    let width = (rect.right() - left - 14.0).max(1.0);
+    let title =
+        crate::flow::truncated(&painter, &simple::goal(&row.goal), font(15.0), ink.primary, (width - 18.0).max(1.0));
+    painter.galley(pos2(left, rect.top() + 21.0 - title.size().y / 2.0), title, ink.primary);
+    let arrow = pos2(rect.right() - 18.0 + 2.0 * hover, rect.top() + 21.0);
+    painter.add(egui::Shape::line(
+        vec![arrow - vec2(3.0, 3.5), arrow, arrow + vec2(-3.0, 3.5)],
+        Stroke::new(1.5, lerp(p.quiet, p.accent, hover)),
+    ));
     let detail = crate::flow::truncated(&painter, &detail, font(look::SMALL), color, width);
-    painter.galley(pos2(rect.left() + 34.0, rect.top() + 42.0 - detail.size().y / 2.0), detail, color);
+    if let Some(ago) = last_active(row, backend) {
+        let age = painter.layout_no_wrap(ago, font(look::SMALL), ink.tertiary);
+        if detail.size().x + age.size().x + 12.0 <= width {
+            painter.galley(
+                pos2(left + width - age.size().x, rect.top() + 41.0 - age.size().y / 2.0),
+                age,
+                ink.tertiary,
+            );
+        }
+    }
+    painter.galley(pos2(left, rect.top() + 41.0 - detail.size().y / 2.0), detail, color);
     if row.total > 0 {
-        let track = Rect::from_min_max(
-            pos2(rect.left() + 34.0, rect.bottom() - 10.0),
-            pos2(rect.right() - 14.0, rect.bottom() - 8.0),
-        );
-        painter.rect_filled(track, 1.0, p.border);
-        let done = row.done as f32 / row.total as f32;
-        painter.rect_filled(track.with_max_x(track.left() + track.width() * done), 1.0, lerp(p.success, p.muted, 0.35));
+        // Separate steps while there is space. Large boards get a continuous meter.
+        let segments = if row.total as f32 * 10.0 <= width { row.total } else { 1 };
+        let step = (width + 3.0) / segments as f32;
+        let done = row.done as f32 / row.total as f32 * segments as f32;
+        for i in 0..segments {
+            let at = pos2(left + i as f32 * step, rect.bottom() - 10.0);
+            let track = Rect::from_min_size(at, vec2((step - 3.0).max(1.0), 2.5));
+            painter.rect_filled(track, 1.0, p.border);
+            let fraction = (done - i as f32).clamp(0.0, 1.0);
+            if fraction > 0.0 {
+                painter.rect_filled(track.with_max_x(track.left() + track.width() * fraction), 1.0, p.success);
+            }
+        }
     }
     response.on_hover_text(boards::hover_goal(&row.goal))
 }

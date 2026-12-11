@@ -58,7 +58,11 @@ pub fn brand(ui: &mut egui::Ui, size: BrandSize, backend: &dyn Backend, client: 
         record_item(ui, "icon", &response);
     }
     if size != BrandSize::Mark || client.icon.is_none() {
-        let name = RichText::new("ATOMICS").strong().size(14.0).color(client.palette.accent).monospace();
+        let name = RichText::new("ATOMICS")
+            .size(13.0)
+            .variation("wght", 720.0)
+            .extra_letter_spacing(1.0)
+            .color(client.palette.foreground);
         let response = ui.label(name);
         record_item(ui, "brand", &response);
     }

@@ -1043,7 +1043,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.set_width(ui.available_width());
                         let title = ui.add(
-                            egui::Label::new(RichText::new(&task.title).font(p.ui(14.0)).color(p.foreground).strong())
+                            egui::Label::new(RichText::new(&task.title).font(p.ui(15.0)).variation("wght", 620.0).color(p.foreground))
                                 .sense(Sense::click()),
                         );
                         if touch::reach(ui, title).clicked() {
@@ -1062,7 +1062,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                         if task.is_scout() {
                             meta.push_str(" · scout: read-only, beside the builders");
                         }
-                        ui.label(RichText::new(meta).color(p.muted).size(11.0));
+                        ui.label(RichText::new(meta).color(p.muted).size(12.0));
                         if !approved {
                             ui.label(RichText::new("Needs approval").color(p.accent).size(11.0));
                             if task.start_on_approval {
@@ -1259,6 +1259,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                     });
                 });
         });
+        crate::simple::look::surface_edges(ui.painter(), scope.response.rect.shrink(1.0), &p);
         if let Some((id, action, session)) = focus {
             crate::controls::remember_hover(ui, hover_id, &scope.response);
             let response = scope.response.on_hover_cursor(egui::CursorIcon::PointingHand);

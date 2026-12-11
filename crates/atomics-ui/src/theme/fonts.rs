@@ -54,6 +54,10 @@ pub fn definitions(
         faces.insert(0, name.into());
         definitions.families.insert(FontFamily::Name(family.into()), faces);
     }
+    // Use the bundled sans for workspace chrome unless the theme names a face.
+    if ui.is_none() {
+        definitions.families.entry(FontFamily::Proportional).or_default().insert(0, "geist".into());
+    }
     // The icons, in a family of their own (crate::icons).
     definitions.font_data.insert("phosphor".into(), Arc::new(FontData::from_static(crate::icons::DATA)));
     definitions.families.insert(FontFamily::Name(crate::icons::FAMILY.into()), vec!["phosphor".into()]);

@@ -218,14 +218,20 @@ fn section_list(ui: &mut egui::Ui, client: &mut Client, height: f32) {
                 if section != Section::ALL[0] {
                     ui.add_space(8.0);
                 }
-                let text = RichText::new(group).size(10.5).color(client.palette.muted);
+                let text = RichText::new(group)
+                    .size(10.5)
+                    .extra_letter_spacing(0.75)
+                    .variation("wght", 625.0)
+                    .color(client.palette.muted);
                 ui.horizontal(|ui| {
                     ui.add_space(ui.spacing().button_padding.x);
                     ui.add(egui::Label::new(text).selectable(false));
                 });
             }
             let selected = client.management.section == section;
-            let name = egui::RichText::new(section.name()).color(client.palette.foreground);
+            let name = egui::RichText::new(section.name())
+                .variation("wght", if selected { 625.0 } else { 460.0 })
+                .color(client.palette.foreground);
             let row = egui::Button::new(name)
                 .selected(selected)
                 .frame_when_inactive(selected)
@@ -305,7 +311,7 @@ pub(super) fn note(ui: &mut egui::Ui, p: &Palette, text: impl Into<String>) {
 /// A group's heading within a section, set off from what is over it.
 fn subheading(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(text).size(14.0).strong().color(p.foreground));
+    ui.label(RichText::new(text).size(15.0).variation("wght", 635.0).color(p.foreground));
 }
 
 /// How wide the names of settings are, and the menus beside them.

@@ -536,7 +536,10 @@ fn a_wide_window_draws_the_desktops_frame_without_the_hosts_own_items() {
         text = sized(&ctx, &mut world, &mut client, &mut view, WIDE, Vec::new());
     }
     assert!(!view.compact && client.touch.is_none());
-    assert!(Arc::ptr_eq(&client.palette, &view.looks.desktop) && client.palette.mono_ui, "the theme's monospace UI");
+    assert!(
+        Arc::ptr_eq(&client.palette, &view.looks.desktop) && !client.palette.mono_ui,
+        "the default proportional desktop UI"
+    );
     let has = |label: &str| text.iter().any(|t| t.starts_with(label));
     // The top bar, the chief docked with its terminal, the agent's tile with its approval, the plan's board.
     for shown in [

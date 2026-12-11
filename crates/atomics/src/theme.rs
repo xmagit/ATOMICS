@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(theme.colorfgbg(), "15;0");
         let palette = theme.palette();
         assert_eq!(palette.accent, rgb(0xd77757));
-        assert!(palette.mono_ui);
+        assert!(!palette.mono_ui);
         let mut custom = ThemeConfig::default();
         custom.tokens.cursor = Some("#00ff00".into());
         assert_eq!(Theme::from_config(&custom).palette().cursor, rgb(0x00ff00));
