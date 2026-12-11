@@ -460,14 +460,14 @@ mod tests {
             });
             app.client.poll_captures(ctx);
             assert!(result.try_recv().unwrap().is_err());
-            assert!(tx.send(Arc::new(egui::ColorImage::filled([2, 2], Color32::RED))).is_err());
+            assert!(tx.send(Arc::new(egui::ColorImage::filled([2, 2], Color32::TRANSPARENT))).is_err());
         });
     }
 
     #[test]
     fn screenshot_replies_after_writing_and_reports_failures_off_the_render_thread() {
         let dir = crate::test_support::tempdir().unwrap();
-        let image = Arc::new(egui::ColorImage::filled([2, 2], Color32::RED));
+        let image = Arc::new(egui::ColorImage::filled([2, 2], Color32::TRANSPARENT));
         let path = dir.path().join("test.png");
         for target in [dir.path().to_owned(), path.clone()] {
             let (tx, rx) = channel();
