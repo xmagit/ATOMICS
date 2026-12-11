@@ -465,7 +465,13 @@ pub fn summary(ui: &mut egui::Ui, rows: &[Row], p: &Palette) -> Option<TaskStatu
             let part = Rect::from_min_max(pos2(from, bar.top()), pos2(to, bar.bottom()));
             let color = status_color(status, p);
             let count = rows.iter().filter(|row| row.status == status).count();
-            let text = format!("{count} {}", status_word(status));
+            let includes_review = status == TaskStatus::Planned
+                && rows.iter().any(|row| row.id == atomics_core::plan::REVIEW_TASK && row.status == status);
+            let text = if includes_review && count > 1 {
+                format!("{} planned + review", count - 1)
+            } else {
+                format!("{count} {}", status_word(status))
+            };
             let galley = ui.painter().layout_no_wrap(text.clone(), font(13.0), p.muted);
             let (label, response) = ui.allocate_exact_size(vec2(galley.size().x + 10.0, 22.0), Sense::click());
             let segment = ui.interact(part, ui.scope_id().with(("flow-segment", status_word(status))), Sense::click());

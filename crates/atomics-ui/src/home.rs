@@ -8,7 +8,7 @@
 use atomics_core::session::AgentStatus;
 use atomics_core::ticket_ui::TicketAction;
 use atomics_core::tickets::{TicketCard, TicketLink};
-use egui::{Align2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::flow::font;
 use crate::simple::look::{self, Weight};
@@ -51,8 +51,8 @@ struct TicketPick {
     search: Option<String>,
     results: Vec<TicketCard>,
     picked: Option<TicketLink>,
-    /// The plan asked for with the picked ticket, by request id.
-    planning: Option<String>,
+    /// Request ID and draft retained until the ticket plan succeeds.
+    planning: Option<(String, String)>,
     error: Option<String>,
     focus: bool,
 }
@@ -163,6 +163,9 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &mut C
     let content_h = 44.0 + composer_h + 92.0 + cards_h;
     let top = rect.top() + ((rect.height() - content_h) * 0.38).max(24.0);
     let left = rect.center().x - column_width / 2.0;
+    if top - rect.top() >= 78.0 {
+        look::welcome_mark(ui, pos2(rect.center().x, top - 40.0), &p);
+    }
     look::paint(
         ui.painter(),
         pos2(rect.center().x, top + 30.0),
@@ -175,7 +178,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &mut C
     let composer = Rect::from_min_size(pos2(left, top + 44.0), vec2(column_width, composer_h));
     let hint = match &client.home.ticket.picked {
         Some(link) => format!("What should the chief do with {}?", link.label()),
-        None => "Tell the chief what to do…".to_string(),
+        None => "Describe a change, ask a question or paste an error…".to_string(),
     };
     if let Some((plain, _)) = simple::composer_input(ui, composer, chief.as_ref(), Some(&hint), backend, client) {
         send(plain, chief.as_ref(), backend, client);
@@ -189,19 +192,34 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &mut C
             .max_rect(controls)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    ticket_picker(&mut row, backend, client);
+    if let Some((_, draft)) = &client.home.ticket.planning {
+        let response = row.label(look::text("Creating plan…", look::LABEL, Weight::Medium, p.accent));
+        response.on_hover_text(draft);
+        if row.button("Dismiss").on_hover_text("Stop waiting here. The plan may still arrive.").clicked() {
+            client.home.ticket.planning = None;
+            client.home.ticket.picked = None;
+        }
+    } else {
+        ticket_picker(&mut row, backend, client);
+    }
     row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| start_agent(ui, backend, client));
     // A picked ticket's plan is made by the session in front.
     let mut under = controls.bottom() + 6.0;
     if backend.chief_threads() && client.home.ticket.picked.is_none() {
-        let area = Rect::from_min_size(pos2(left, under), vec2(column_width, 44.0));
+        let inline = !can_search(backend) && column_width >= 480.0;
+        let area = if inline {
+            Rect::from_min_size(controls.min, vec2(column_width - 175.0, 44.0))
+        } else {
+            Rect::from_min_size(pos2(left, under), vec2(column_width, 44.0))
+        };
         let mut row = ui.new_child(egui::UiBuilder::new().id_salt("home-context").max_rect(area));
         simple::fresh_context(&mut row, &mut client.home.fresh, chief.as_ref(), &p, None::<fn(&mut egui::Ui, bool)>);
         under = row.min_rect().bottom() + 6.0;
     }
-    if let Some(error) = client.home.ticket.error.clone() {
-        let at = pos2(left, under);
-        ui.painter().text(at, Align2::LEFT_TOP, error, font(look::SMALL), p.warning);
+    if let Some(error) = &client.home.ticket.error {
+        let area = Rect::from_min_size(pos2(left, under), vec2(column_width, 22.0));
+        ui.put(area, egui::Label::new(look::text(error, look::SMALL, Weight::Regular, p.warning)).truncate())
+            .on_hover_text(error);
     }
     if recent.is_empty() {
         return;
@@ -255,7 +273,9 @@ fn board_card(
     crate::flow::record(ui, &format!("home-board:{index}"), rect);
     let hover = crate::controls::hover_amount(ui, response.id, response.hovered());
     let edge = lerp(p.border, p.control_hover_stroke(), hover);
-    ui.painter().rect(rect, 10.0, lerp(p.background, p.raised, 0.45), Stroke::new(1.0, edge), StrokeKind::Inside);
+    let rect = crate::controls::lifted_rect(ui, &response, rect);
+    ui.painter().add(look::card(p).corner_radius(10).stroke(Stroke::new(1.0, edge)).paint(rect.shrink(1.0)));
+    look::surface_edges(ui.painter(), rect, p);
     crate::controls::feedback(ui, rect, &response, 10.0, p);
     let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
     simple::plan_mark(&painter, pos2(rect.left() + 18.0, rect.top() + 22.0), row, p);
@@ -292,45 +312,72 @@ pub fn last_active(row: &PlanRow, backend: &dyn Backend) -> Option<String> {
 /// Sends what was typed: with a picked ticket, a plan for that ticket (as the Tickets panel's Plan with chief does);
 /// otherwise to the chief, starting it where it does not run. Either way the chief shows from now on.
 fn send(plain: String, chief: Option<&crate::SessionRow>, backend: &dyn Backend, client: &mut Client) {
-    client.home.summoned = true;
     let picked = client.home.ticket.picked.clone();
     match (picked, backend.tickets()) {
         (Some(ticket), Some(info)) => match atomics_core::ticket_ui::request_id() {
             Ok(request) => {
-                client.home.ticket.planning = Some(request.clone());
+                client.home.ticket.planning = Some((request.clone(), plain.clone()));
                 client.home.ticket.error = None;
                 let action = TicketAction::Plan { ticket, mode: info.mode, extra: plain };
                 client.send(Command::Ticket { request, action });
             }
-            Err(_) => client.home.ticket.error = Some("Could not ask for the plan. Try again.".into()),
+            Err(_) => {
+                client.simple.composer = plain;
+                client.home.ticket.error = Some("Could not ask for the plan. Try again.".into());
+            }
         },
-        _ if std::mem::take(&mut client.home.fresh) => simple::send_fresh(&plain, backend, client),
-        _ => simple::send_composed(&plain, chief, false, false, backend, client),
+        (Some(_), None) => {
+            client.simple.composer = plain;
+            client.home.ticket.error = Some("Tickets are unavailable. Remove the ticket to send as a message.".into());
+        }
+        _ => {
+            client.home.summoned = true;
+            if std::mem::take(&mut client.home.fresh) {
+                simple::send_fresh(&plain, backend, client);
+            } else {
+                simple::send_composed(&plain, chief, false, false, backend, client);
+            }
+        }
+    }
+}
+
+impl Home {
+    pub(crate) fn planning(&self) -> bool {
+        self.ticket.planning.is_some()
+    }
+
+    fn finish_request(&mut self, reply: &atomics_core::ticket_ui::TicketReply, composer: &mut String) -> bool {
+        let Some((_, draft)) = self.ticket.planning.take_if(|(id, _)| *id == reply.request) else {
+            return false;
+        };
+        if let Some(error) = &reply.error {
+            self.ticket.error = Some(error.clone());
+            if composer.is_empty() {
+                *composer = draft;
+            }
+            return false;
+        }
+        self.ticket.picked = None;
+        self.summoned = true;
+        true
     }
 }
 
 /// Takes the replies to this screen's ticket requests: search results, and the plan a ticket started.
 fn sync_tickets(backend: &dyn Backend, client: &mut Client) {
     let Some(info) = backend.tickets() else { return };
-    let pick = &mut client.home.ticket;
     for reply in &info.replies {
+        let pick = &mut client.home.ticket;
         if pick.search.as_ref() == Some(&reply.request) {
             pick.search = None;
             pick.results = reply.cards.clone();
             pick.error = reply.error.clone();
-        } else if pick.planning.as_ref() == Some(&reply.request) {
-            pick.planning = None;
-            if let Some(error) = &reply.error {
-                pick.error = Some(error.clone());
-                continue;
-            }
-            pick.picked = None;
-            if let Some(plan) = &reply.plan
-                && let Some((index, row)) = backend.plan_list().into_iter().enumerate().find(|(_, row)| &row.id == plan)
-            {
-                boards::show(&row, index, backend, client);
-                return;
-            }
+        } else if client.home.finish_request(reply, &mut client.simple.composer)
+            && let Some(plan) = &reply.plan
+            && let Some((index, row)) = backend.plan_list().into_iter().enumerate().find(|(_, row)| &row.id == plan)
+        {
+            boards::show(&row, index, backend, client);
+            return;
         }
     }
 }
@@ -353,7 +400,8 @@ fn can_search(backend: &dyn Backend) -> bool {
 /// The ticket for the next message: a quiet button that opens a search of the ticket system, or the ticket picked,
 /// which the next message plans from. Only where a ticket system is configured.
 fn ticket_picker(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) {
-    if !can_search(backend) {
+    let searchable = can_search(backend);
+    if !searchable && client.home.ticket.picked.is_none() {
         return;
     }
     let p = client.palette.clone();
@@ -366,9 +414,10 @@ fn ticket_picker(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) 
     };
     let label: String = label.chars().take(48).collect();
     let color = if client.home.ticket.picked.is_some() { ink.primary } else { ink.secondary };
-    let button = quiet_menu(look::text(label, look::LABEL, Weight::Regular, color), ink.tertiary)
-        .frame_when_inactive(client.home.ticket.picked.is_some());
-    let response = ui.add(button);
+    let button =
+        quiet_menu(crate::icons::TICKETS, look::text(label, look::LABEL, Weight::Regular, color), ink.tertiary)
+            .frame_when_inactive(client.home.ticket.picked.is_some());
+    let response = ui.add_enabled(searchable, button);
     crate::flow::record(ui, "home-ticket", response.rect);
     if response.clicked() {
         client.home.ticket.focus = true;
@@ -384,6 +433,7 @@ fn ticket_picker(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) 
         crate::status::paint_mark(ui.painter(), rect.center(), crate::status::Mark::Cross, cross);
         if clear.on_hover_text("Leave the ticket out").clicked() {
             client.home.ticket.picked = None;
+            client.home.ticket.error = None;
         }
     }
     egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -431,11 +481,10 @@ fn ticket_picker(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) 
 }
 
 /// A quiet button that opens a menu: its words and a painted chevron, framed only while the pointer is on it.
-fn quiet_menu(text: egui::RichText, chevron: egui::Color32) -> egui::Button<'static> {
-    let mut atoms = egui::Atoms::default();
-    atoms.push_right(text);
+fn quiet_menu(icon: &str, text: egui::RichText, chevron: egui::Color32) -> egui::Button<'static> {
+    let mut atoms = crate::icons::with(icon, text);
     atoms.push_right(crate::controls::chevron_atom(chevron));
-    egui::Button::new(atoms).frame_when_inactive(false).corner_radius(8)
+    egui::Button::new(atoms).corner_radius(8)
 }
 
 /// Searches the ticket system for what the picker's field says; an empty field lists the latest.
@@ -471,7 +520,11 @@ fn start_agent(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) {
         Some(folder) => format!("In {}", backend.display(folder)),
         None => "Each in a scratch folder of its own, outside any project".into(),
     };
-    let button = quiet_menu(look::text("Start an agent", look::LABEL, Weight::Regular, ink.secondary), ink.tertiary);
+    let button = quiet_menu(
+        crate::icons::START,
+        look::text("Start an agent", look::LABEL, Weight::Regular, ink.secondary),
+        ink.tertiary,
+    );
     let response = egui::containers::menu::MenuButton::from_button(button)
         .ui(ui, |ui| {
             ui.set_min_width(200.0);
@@ -494,6 +547,25 @@ mod tests {
     use super::*;
     use crate::Folds;
     use atomics_core::config::ChiefDock;
+
+    #[test]
+    fn failed_plan_restores_only_its_own_draft_and_never_overwrites_new_text() {
+        let mut reply = atomics_core::ticket_ui::TicketReply::new("other".into());
+        reply.error = Some("Offline".into());
+        for (initial, expected) in [("", "original"), ("edited", "edited")] {
+            let mut home = Home::default();
+            home.ticket.planning = Some(("plan".into(), "original".into()));
+            let mut composer = initial.to_string();
+            reply.request = "other".into();
+            assert!(!home.finish_request(&reply, &mut composer));
+            assert!(home.planning());
+            reply.request = "plan".into();
+            assert!(!home.finish_request(&reply, &mut composer));
+            assert!(!home.planning());
+            assert_eq!(composer, expected);
+            assert_eq!(home.ticket.error, reply.error);
+        }
+    }
 
     #[test]
     fn the_chief_toggle_shows_a_held_chief_and_after_that_the_chief_is_the_users() {

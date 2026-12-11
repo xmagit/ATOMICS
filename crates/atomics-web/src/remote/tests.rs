@@ -940,7 +940,11 @@ fn an_integrated_task_is_not_offered_again_and_no_steer_goes_to_every_agent() {
     let mut client = atomics_ui::Client { steer_target: atomics_ui::chief::SteerTarget::Agents, ..Default::default() };
     client.steer_text = "go on".into();
     atomics_ui::chief::send_steer(&remote, &mut client, false);
-    assert_eq!(client.commands, [Command::Toast("No session to send to".into())]);
+    assert_eq!(client.steer_text, "go on");
+    assert_eq!(
+        client.commands,
+        [Command::Toast("Choose an agent that can receive messages. Your draft is still here.".into())]
+    );
     assert_eq!(client.steer_text, "go on");
     assert!(!remote.diff_heading(Path::new("/w/shell")).can_send, "a shell takes no review");
 }

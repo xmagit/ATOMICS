@@ -261,6 +261,8 @@ pub struct TileView {
     pub connect: Vec<ConnectButton>,
     /// Its process exited; the tile stays until it is closed.
     pub exited: bool,
+    /// Latest note on a blocked task whose agent exited.
+    pub blocked_note: Option<String>,
     /// Once exited, its agent can pick its conversation up again: a Claude session with a saved id.
     pub resumable: bool,
     /// Its folder, as the host writes paths: a session outside ATOMICS says where it runs.

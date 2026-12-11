@@ -102,7 +102,7 @@ impl Working {
         Some(Shown {
             verb: line.verb.clone(),
             verb_alpha,
-            elapsed: line.elapsed.map(|elapsed| elapsed + ticked),
+            elapsed: line.elapsed.map(|elapsed| elapsed.saturating_add(ticked)),
             tokens,
             thought: line.thought,
             from_agent: true,
@@ -194,9 +194,12 @@ pub fn line(ui: &mut egui::Ui, shown: &Shown, font: FontId, color: Color32, mute
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &shown.verb));
     // Announce a new activity without reading the elapsed time aloud every second.
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
-    let painter = ui.painter();
+    if shown.tokens.is_some() || shown.thought.is_some() {
+        response.on_hover_text(shown.details());
+    }
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
     let c = rect.left_center() + vec2(8.0, 0.0);
-    spinner(painter, c, 5.5, color, time, reduce);
+    spinner(&painter, c, 5.5, color, time, reduce);
     let verb = format!("{}…", shown.verb);
     let at = painter.text(
         c + vec2(14.0, 0.0),
@@ -205,8 +208,8 @@ pub fn line(ui: &mut egui::Ui, shown: &Shown, font: FontId, color: Color32, mute
         font.clone(),
         color.gamma_multiply(0.25 + 0.75 * shown.verb_alpha),
     );
-    let details = shown.details();
-    if !details.is_empty() {
+    if let Some(elapsed) = shown.elapsed {
+        let details = duration(elapsed);
         painter.text(at.right_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, details, font, muted);
     }
 }

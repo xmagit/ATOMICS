@@ -173,11 +173,11 @@ fn simple_setup_is_optional_and_full_keeps_the_existing_steps() {
         |app, ctx, _| {
             look_for_programs(app, ctx);
             let shown = settle(app, ctx);
-            assert!(has(&shown, "Simple") && has(&shown, "Full"), "{shown:?}");
-            let shown = click(app, ctx, "Simple");
+            assert!(has(&shown, "Set up a VM") && has(&shown, "Local setup"), "{shown:?}");
+            let shown = click(app, ctx, "Set up a VM");
             assert!(has(&shown, "Download the signed VM"), "{shown:?}");
             assert!(!has(&shown, "Start Claude Code"), "Simple must not start a Mac agent");
-            let shown = click(app, ctx, "Full");
+            let shown = click(app, ctx, "Local setup");
             for step in ["Your agents", "Where agents run", "A first project", "Connections"] {
                 assert!(has(&shown, step), "{step}: {shown:?}");
             }
@@ -195,7 +195,7 @@ fn simple_setup_steps_report_failure_retry_and_persist_each_later_choice() {
         &["limactl"],
         |app, ctx, home| {
             look_for_programs(app, ctx);
-            click(app, ctx, "Simple");
+            click(app, ctx, "Set up a VM");
             let program = home.join("simple-commands");
             let failed = home.join("fail-download");
             crate::test_support::write_program(

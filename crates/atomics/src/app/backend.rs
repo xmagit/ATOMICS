@@ -535,8 +535,24 @@ impl Backend for Local<'_> {
             super::fleet::queue_note(terminal.process_id(), &running, &waiting)
         });
         let sandboxes = &state.sandbox_usage;
+        let exited = session.terminal.as_ref().is_some_and(|terminal| terminal.exited()) || session.stopped_here();
+        let blocked_note = if exited {
+            state
+                .plans
+                .iter()
+                .filter(|plan| plan.is_open())
+                .flat_map(|plan| &plan.tasks)
+                .find(|task| {
+                    task.session.as_deref() == Some(&session.id)
+                        && task.status == atomics_core::plan::TaskStatus::Blocked
+                })
+                .and_then(|task| task.notes.last().cloned())
+        } else {
+            None
+        };
         Some(TileView {
             reported,
+            blocked_note,
             sandbox_usage: session
                 .sandbox
                 .as_ref()
@@ -549,7 +565,7 @@ impl Backend for Local<'_> {
                 Some(_) => state.connect_buttons(&session.mcp_needed, &state.session_title(session)),
                 None => Vec::new(),
             },
-            exited: session.terminal.as_ref().is_some_and(|terminal| terminal.exited()) || session.stopped_here(),
+            exited,
             // A Codex pane without an id offers its conversation picker.
             resumable: (session.kind == AgentKind::Claude && session.claude_id.is_some())
                 || state.config.agent(&session.agent).is_some_and(|agent| agent.is_codex()),

@@ -233,6 +233,80 @@ fn editor_executable(program: &str, root: &Path, find: impl Fn(&str) -> Option<P
     Ok(target.to_string_lossy().into_owned())
 }
 
+pub(super) struct Capture {
+    started: Instant,
+    image: Receiver<Arc<egui::ColorImage>>,
+    path: PathBuf,
+    finish: Box<dyn FnOnce(anyhow::Result<[usize; 2]>) + Send>,
+}
+
+impl Client {
+    pub(super) fn capture(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        finish: impl FnOnce(anyhow::Result<[usize; 2]>) + Send + 'static,
+    ) {
+        if self.captures.len() >= 3 {
+            finish(Err(anyhow::anyhow!("Too many pending screenshots")));
+            return;
+        }
+        let (tx, image) = std::sync::mpsc::channel();
+        self.captures.push(Capture { started: Instant::now(), image, path, finish: Box::new(finish) });
+        let repaint = ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_screenshot(move |image| {
+            if tx.send(image).is_ok() {
+                repaint.request_repaint();
+            }
+        });
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
+    fn poll_captures(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        for capture in std::mem::take(&mut self.captures) {
+            match capture.image.try_recv() {
+                Ok(image) => {
+                    let size = image.size;
+                    queue_png(capture.path, image, move |result| (capture.finish)(result.map(|()| size)));
+                }
+                Err(TryRecvError::Empty) if capture.started.elapsed() < Duration::from_secs(4) => {
+                    self.captures.push(capture);
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                // Dropping the receiver also prevents a late frame writing to a reused path.
+                Err(_) => {
+                    (capture.finish)(Err(anyhow::anyhow!("No frame received. Make the window visible and retry.")))
+                }
+            }
+        }
+    }
+}
+
+// The renderer invokes screenshot callbacks during presentation. Keep compression
+// and disk I/O off that thread, with a bounded backlog of full-resolution images.
+fn queue_png(path: PathBuf, image: Arc<egui::ColorImage>, finish: impl FnOnce(anyhow::Result<()>) + Send + 'static) {
+    type Job = (PathBuf, Arc<egui::ColorImage>, Box<dyn FnOnce(anyhow::Result<()>) + Send>);
+    static WRITER: LazyLock<std::sync::mpsc::SyncSender<Job>> = LazyLock::new(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(2);
+        // If spawning fails the receiver drops and try_send reports the failure.
+        let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+            for (path, image, finish) in rx {
+                finish(save_png(&path, &image));
+            }
+        });
+        tx
+    });
+    if let Err(error) = WRITER.try_send((path, image, Box::new(finish))) {
+        let message = error.to_string();
+        let (_, _, finish) = match error {
+            std::sync::mpsc::TrySendError::Full(job) | std::sync::mpsc::TrySendError::Disconnected(job) => job,
+        };
+        finish(Err(anyhow::anyhow!("Screenshot writer: {message}")));
+    }
+}
+
 pub(super) fn save_png(path: &Path, image: &egui::ColorImage) -> anyhow::Result<()> {
     let file = std::fs::File::create(path)?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), image.size[0] as u32, image.size[1] as u32);
@@ -241,6 +315,7 @@ pub(super) fn save_png(path: &Path, image: &egui::ColorImage) -> anyhow::Result<
     let mut writer = encoder.write_header()?;
     let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     writer.write_image_data(&bytes)?;
+    writer.finish()?;
     Ok(())
 }
 
@@ -343,6 +418,7 @@ impl Desktop<'_> {
     }
 
     pub(super) fn screenshot(&mut self, ctx: &egui::Context) {
+        self.client.poll_captures(ctx);
         let Some(shot) = &mut self.client.screenshot else { return };
         let now = ctx.input(|i| i.time);
         if shot.done.load(Ordering::Relaxed) {
@@ -353,10 +429,9 @@ impl Desktop<'_> {
             shot.requested = true;
             // A window hidden behind others is not painted, and an unpainted window cannot be captured.
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             let (path, done, repaint) = (shot.path.clone(), shot.done.clone(), ctx.clone());
-            ctx.request_screenshot(move |image| {
-                if let Err(err) = save_png(&path, &image) {
+            self.client.capture(ctx, path, move |result| {
+                if let Err(err) = result {
                     eprintln!("ATOMICS: screenshot failed: {err:#}");
                 }
                 done.store(true, Ordering::Relaxed);
@@ -371,6 +446,40 @@ impl Desktop<'_> {
 mod tests {
     use super::super::tests::{fixture_editor, repository, with_app, with_app_env};
     use super::*;
+
+    #[test]
+    fn screenshot_timeout_rejects_late_frames() {
+        with_app("app::editor::tests::screenshot_timeout_rejects_late_frames", |app, ctx| {
+            let (tx, image) = channel();
+            let (reply, result) = channel();
+            app.client.captures.push(Capture {
+                started: Instant::now() - Duration::from_secs(5),
+                image,
+                path: app.runtime.launch_dir.join("late.png"),
+                finish: Box::new(move |response| reply.send(response).unwrap()),
+            });
+            app.client.poll_captures(ctx);
+            assert!(result.try_recv().unwrap().is_err());
+            assert!(tx.send(Arc::new(egui::ColorImage::filled([2, 2], Color32::RED))).is_err());
+        });
+    }
+
+    #[test]
+    fn screenshot_replies_after_writing_and_reports_failures_off_the_render_thread() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let image = Arc::new(egui::ColorImage::filled([2, 2], Color32::RED));
+        let path = dir.path().join("test.png");
+        for target in [dir.path().to_owned(), path.clone()] {
+            let (tx, rx) = channel();
+            queue_png(target.clone(), image.clone(), move |result| {
+                tx.send((std::thread::current().id(), result)).unwrap();
+            });
+            let (worker, result) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_ne!(worker, std::thread::current().id());
+            assert_eq!(result.is_ok(), target == path);
+        }
+        assert!(std::fs::read(path).unwrap().ends_with(b"IEND\xaeB`\x82"));
+    }
 
     #[test]
     fn delayed_comment_edits_preserve_duplicate_and_concurrent_comments() {

@@ -473,7 +473,9 @@ pub fn find_program(program: &str) -> Option<PathBuf> {
 
 /// The login shell's PATH for what ATOMICS starts now: [`SHELL_PATH`], or what [`refresh_login_path`] read since.
 pub fn login_path_now() -> Option<String> {
-    REFRESHED_PATH.lock().unwrap().clone().or_else(|| SHELL_PATH.clone())
+    // Drop the guard before the first shell lookup, which can take seconds.
+    let refreshed = REFRESHED_PATH.lock().unwrap().clone();
+    refreshed.or_else(|| SHELL_PATH.clone())
 }
 
 /// Reads the login shell's PATH again, so that what was installed while ATOMICS ran can be found and started without

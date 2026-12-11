@@ -670,6 +670,9 @@ fn the_steer_bar_offers_all_agents_and_leaves_shells_out() {
             session("agent", AgentKind::Generic, AgentStatus::Idle, &dir),
             session("shell", AgentKind::Shell, AgentStatus::Idle, &dir),
         ];
+        let mut chief = session("chief", AgentKind::Generic, AgentStatus::Idle, &dir);
+        chief.chief = true;
+        app.runtime.sessions.push(chief);
         let frame = |app: &mut Desktop<'_>, events| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
@@ -1264,7 +1267,7 @@ fn the_windows_own_layout_is_kept_with_the_window_and_never_in_the_config() {
         // Simple mode is chat-first: its sidebar and welcome, and no empty work pane beside a plain chat.
         assert!(text.iter().any(|t| t == "New chat") && !text.iter().any(|t| t == "Your work shows here"), "{text:?}");
         assert!(
-            text.iter().any(|t| t == "Tell the chief what to do"),
+            text.iter().any(|t| t == "What would you like to do?"),
             "the chief starts with a first message: {text:?}"
         );
         assert_eq!(app.runtime.store.ui_mode, Some(UiMode::Simple));

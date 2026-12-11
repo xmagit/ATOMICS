@@ -14,7 +14,16 @@ pub fn primary(ui: &mut Ui, text: impl Into<String>, touch: Option<Touch>, p: &P
     let label = RichText::new(text.into()).color(p.on_accent);
     ui.scope(|ui| {
         primary_style(ui, p);
-        ui.add(touch::sized(Button::new(label), touch))
+        let response = ui.add(touch::sized(Button::new(label), touch));
+        if response.enabled() && ui.is_rect_visible(response.rect) {
+            let face = response.rect.shrink(1.0);
+            if response.is_pointer_button_down_on() {
+                ui.painter().rect_stroke(face, 5, Stroke::new(1.5, crate::theme::shade(70)), egui::StrokeKind::Inside);
+            } else {
+                crate::simple::look::surface_edges(ui.painter(), face, p);
+            }
+        }
+        response
     })
     .inner
 }
@@ -62,6 +71,21 @@ pub fn hover_amount(ui: &Ui, id: egui::Id, hovered: bool) -> f32 {
         ui.style().animation_time.min(crate::theme::HOVER_TIME),
         egui::emath::easing::quadratic_out,
     )
+}
+
+/// Move only the painted face. The hit target stays still, including along its edges.
+pub(crate) fn lifted_rect(ui: &Ui, response: &Response, rect: Rect) -> Rect {
+    if ui.style().animation_time <= 0.0 || !response.enabled() {
+        return rect;
+    }
+    let hover = hover_amount(ui, response.id, response.hovered());
+    let press = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("press"),
+        response.is_pointer_button_down_on(),
+        0.065,
+        egui::emath::easing::quadratic_out,
+    );
+    rect.translate(vec2(0.0, (2.0 * press - hover).round()))
 }
 
 /// How a row, a card or a tab the platform paints itself answers, painted over its `rest` fill and under its content:

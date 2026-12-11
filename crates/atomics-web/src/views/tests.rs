@@ -6445,6 +6445,8 @@ fn a_new_chat_centres_its_composer_with_short_suggestions_side_by_side_that_fill
     assert!(chips.windows(2).all(|pair| pair[0].x < pair[1].x));
     drawn(&ctx, &mut world, &mut client, &mut view, WIDE, click(chips[0]));
     assert_eq!(client.simple.composer, "Look around this project and tell me what it does");
+    let shown = settled(&ctx, &mut world, &mut client, &mut view, WIDE);
+    assert!(!has(&shown, "Fix the failing tests"), "examples must not replace a draft");
 }
 
 #[test]
@@ -7129,8 +7131,9 @@ fn chief_becomes(world: &mut World, change: impl FnOnce(&mut atomics_core::proje
 
 fn send_text(ctx: &egui::Context, world: &mut World, client: &mut Client, view: &mut View, text: &str) {
     let shown = settled(ctx, world, client, view, WIDE);
-    let field =
-        shown.iter().find(|(t, _)| t.starts_with("Message the chief") || t.starts_with("Tell the chief what to do…"));
+    let field = shown.iter().find(|(t, _)| {
+        t.starts_with("Message the chief") || t.starts_with("Ask a question or describe what you want to change…")
+    });
     drawn(ctx, world, client, view, WIDE, click(field.expect("the composer").1.center()));
     drawn(ctx, world, client, view, WIDE, vec![egui::Event::Text(text.into())]);
     let enter = |pressed| egui::Event::Key {
@@ -7427,7 +7430,7 @@ fn before_the_chief_runs_the_first_message_starts_it_and_waits_for_it() {
     let (ctx, mut world, mut client, mut view) = live_with(host);
     client.mode = Some(atomics_core::config::UiMode::Simple);
     let shown = settled(&ctx, &mut world, &mut client, &mut view, WIDE);
-    assert!(has(&shown, "Tell the chief what to do") && !has(&shown, "Start the chief"), "{shown:?}");
+    assert!(has(&shown, "What would you like to do?") && !has(&shown, "Start the chief"), "{shown:?}");
     drawn(&ctx, &mut world, &mut client, &mut view, WIDE, click(on(&shown, "Fix the failing tests")));
     assert_eq!(client.simple.composer, "Fix the failing tests and explain what was wrong");
     world.host.received.clear();
@@ -7495,6 +7498,9 @@ fn the_chief_shows_progress_before_the_first_transcript_event_arrives() {
 
     chief_becomes(&mut world, |chief| chief.status = atomics_core::session::AgentStatus::Idle);
     let shown = settled(&ctx, &mut world, &mut client, &mut view, WIDE);
+    assert!(!has(&shown, "Explain this project"), "no flash of the welcome screen while the trace catches up");
+    view.now_ms += 1000.0;
+    let shown = settled(&ctx, &mut world, &mut client, &mut view, WIDE);
     assert!(!has(&shown, "Cogitating…") && has(&shown, "Explain this project"), "{shown:?}");
 }
 
@@ -7504,7 +7510,15 @@ fn a_working_chief_says_what_it_is_doing_and_an_empty_plan_is_not_shown() {
     let chief = host.board.sessions.iter_mut().find(|s| s.chief).unwrap();
     chief.activity = Some(atomics_core::projection::ActivityInfo {
         steps: 3,
-        threads: Vec::new(),
+        threads: vec![
+            atomics_core::projection::ThreadInfo {
+                kind: "Explore".into(),
+                running: true,
+                steps: 3,
+                ..Default::default()
+            },
+            atomics_core::projection::ThreadInfo { kind: "Finished".into(), running: false, ..Default::default() },
+        ],
         recent_tools: ["mcp__atomics__atomics_plan_set", "Read"]
             .map(atomics_core::projection::ActivityStep::from_tool)
             .into(),
@@ -7519,6 +7533,9 @@ fn a_working_chief_says_what_it_is_doing_and_an_empty_plan_is_not_shown() {
     drawn(&ctx, &mut world, &mut client, &mut view, WIDE, click(on(&shown, "Updating the plan")));
     let shown = settled(&ctx, &mut world, &mut client, &mut view, WIDE);
     assert!(!has(&shown, "    Reading · Read"), "chief tool calls stay in the terminal");
+    assert!(has(&shown, "1 agent working") && !has(&shown, "Explore agent"), "{shown:?}");
+    let shown = click_on(&ctx, &mut world, &mut client, &mut view, WIDE, "1 agent working");
+    assert!(has(&shown, "Explore agent · 3 steps") && !has(&shown, "Finished agent"), "{shown:?}");
     assert!(!has(&shown, "Untitled plan"), "an empty plan is nothing yet");
 }
 
@@ -7535,12 +7552,15 @@ fn the_working_line_is_the_agents_own_status_and_ticks_on_between_readings() {
     let (ctx, mut world, mut client, mut view) = live_with(host);
     client.mode = Some(atomics_core::config::UiMode::Simple);
     let shown = settled(&ctx, &mut world, &mut client, &mut view, TALL);
-    assert!(has(&shown, "Fermenting…") && has(&shown, "14s · ↓ 1.1k tokens · thought for 1s"), "{shown:?}");
+    assert!(
+        has(&shown, "Fermenting…") && shown.iter().any(|(t, _)| t == "14s") && !has(&shown, "thought for 1s"),
+        "{shown:?}"
+    );
     assert!(has(&shown, "Fermenting… 14s · 1.1k"), "the parser's row, short: {shown:?}");
     // Three seconds on with no new reading: the timer ticked on here.
     view.now_ms += 3000.0;
     let shown = settled(&ctx, &mut world, &mut client, &mut view, TALL);
-    assert!(has(&shown, "17s · ↓ 1.1k tokens"), "{shown:?}");
+    assert!(shown.iter().any(|(t, _)| t == "17s"), "{shown:?}");
     // A turn whose agent shows no status line counts from when it began.
     let began = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 125;
     chief_becomes(&mut world, |c| c.activity = Some(ActivityInfo { since: Some(began), ..Default::default() }));
@@ -8320,6 +8340,15 @@ fn chat_and_board_can_switch_directly_from_the_rail_without_losing_the_draft() {
     let chat = world.host.board.host.active_chief_chat.clone().unwrap();
     assert!(atomics_core::trace::valid_chat_id(&chat));
     drawn(&ctx, &mut world, &mut client, &mut view, WIDE, text("Draft about the release"));
+    for turn in 0..24 {
+        let size = if turn % 4 < 2 { WIDE } else { (890.0, 620.0) };
+        drawn(&ctx, &mut world, &mut client, &mut view, size, mode_key());
+        let shown = settled(&ctx, &mut world, &mut client, &mut view, size);
+        assert_eq!(atomics_ui::simple::on(&world.driver.remote, &client), turn % 2 == 1);
+        assert_eq!(world.host.board.host.active_chief_chat.as_deref(), Some(chat.as_str()), "{turn}");
+        assert_eq!(client.simple.composer, "Draft about the release");
+        assert!(!has(&shown, "Steer · Enter sends"), "no unrelated board while switching a chat");
+    }
     let board = click_on(&ctx, &mut world, &mut client, &mut view, WIDE, "This week's fixes");
     assert!(!has(&board, "Back to board"));
     assert_eq!(world.host.board.host.active_chief_chat.as_deref(), Some(""));
@@ -8813,6 +8842,18 @@ fn switching_between_open_board_rows_preserves_drafts_and_scopes_the_working_ind
     client.simple.composer = "Release draft".into();
     let first = switch(&mut world, &mut client, &mut view, "This week's fixes");
     assert!(working(&first));
+    assert_eq!(client.simple.composer, "Parser draft");
+    switch(&mut world, &mut client, &mut view, "Release checks");
+    assert_eq!(client.simple.composer, "Release draft");
+
+    // Both boards share a chief. Selecting a different board in Pro must also switch the draft.
+    drawn(&ctx, &mut world, &mut client, &mut view, WIDE, mode_key());
+    settled(&ctx, &mut world, &mut client, &mut view, WIDE);
+    let parser = world.driver.remote.plan_list().iter().position(|row| row.id == "p1").unwrap();
+    view.desk.apply(Command::ShowPlan(parser), &world.driver.remote);
+    settled(&ctx, &mut world, &mut client, &mut view, WIDE);
+    drawn(&ctx, &mut world, &mut client, &mut view, WIDE, mode_key());
+    settled(&ctx, &mut world, &mut client, &mut view, WIDE);
     assert_eq!(client.simple.composer, "Parser draft");
     switch(&mut world, &mut client, &mut view, "Release checks");
     assert_eq!(client.simple.composer, "Release draft");

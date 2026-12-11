@@ -745,8 +745,8 @@ pub fn steer_bar(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) 
         let active = backend.view_hints().active;
         let active_session = active.and_then(|id| sessions.iter().find(|s| s.id == id));
         let active_title = active_session.map(|s| s.title.clone()).unwrap_or_else(|| "no agent".into());
-        let agents = sessions.iter().filter(|s| s.kind != AgentKind::Shell && s.can_receive).count();
-        let selected = client.selected.len();
+        let agents = sessions.iter().filter(|s| s.kind != AgentKind::Shell && !s.chief && s.can_receive).count();
+        let selected = sessions.iter().filter(|s| s.can_receive && client.selected.contains(&s.id)).count();
         let label = match client.steer_target {
             SteerTarget::Active => format!("To: {active_title}"),
             SteerTarget::Agents => format!("To: all agents ({agents})"),
@@ -778,10 +778,10 @@ pub fn steer_bar(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) 
         let key = message_send_key(ui, id, true);
         let mut send = key.is_some();
         let mut now = key.unwrap_or(false);
-        let width = ui.available_width() - 70.0;
+        let width = (ui.available_width() - 70.0).max(1.0);
         let hint = format!(
             "Steer · Enter sends · {} sends now · Shift+Enter newline",
-            if cfg!(target_os = "macos") { "⌘Enter" } else { "Ctrl+Enter" }
+            if ui.ctx().os() == egui::os::OperatingSystem::Mac { "Cmd+Enter" } else { "Ctrl+Enter" }
         );
         let hint = if backend.has_shortcuts() {
             format!("{hint} · {} focuses", shortcut_label(ui.ctx(), &backend.ui_config().keys.focus_steer))
@@ -795,13 +795,18 @@ pub fn steer_bar(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) 
             .desired_width(width)
             .hint_text(hint)
             .font(p.ui(13.0));
-        let response = ui.add(crate::controls::field(edit));
+        let response = ui
+            .scope(|ui| {
+                ui.visuals_mut().weak_text_color = Some(p.simple_text(p.muted, 4.6));
+                ui.add(crate::controls::field(edit))
+            })
+            .inner;
         if std::mem::take(&mut client.focus_steer) {
             response.request_focus();
         }
         // Filled only with something to send, as Send review is: with nothing typed it does nothing.
         let response = if client.steer_text.trim().is_empty() {
-            touch::button(ui, client.touch, "Send")
+            ui.add_enabled(false, crate::touch::sized(egui::Button::new("Send"), client.touch))
         } else {
             crate::controls::primary(ui, "Send", client.touch, &p)
         };
@@ -846,7 +851,7 @@ pub fn send_steer(backend: &dyn Backend, client: &mut Client, now: bool) {
         .map(|row| row.id)
         .collect();
     if sessions.is_empty() {
-        client.send(Command::Toast("No session to send to".into()));
+        client.send(Command::Toast("Choose an agent that can receive messages. Your draft is still here.".into()));
         return;
     }
     client.steer_text.clear();

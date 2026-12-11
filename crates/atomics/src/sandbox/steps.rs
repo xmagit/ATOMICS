@@ -288,7 +288,7 @@ fn install(program: &str, wanted: &str, stop: &Arc<AtomicBool>) -> Result<()> {
     }
     let path = crate::setup::refresh_login_path();
     // Apple's own dialog installs git after this has returned.
-    if !mac && crate::setup::find_on_path(wanted, &path).is_none() {
+    if !(mac && program == "git") && crate::setup::find_on_path(wanted, &path).is_none() {
         bail!("`{line}` finished, but {wanted} is not on your PATH")
     }
     Ok(())

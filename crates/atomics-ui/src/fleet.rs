@@ -528,14 +528,39 @@ pub fn tiles(
                 activate = Some((row.id.clone(), false));
             }
             if view.exited {
-                let overlay = Rect::from_center_size(body.center(), vec2(body.width().min(320.0), 80.0));
-                ui.painter().rect_filled(overlay, 8.0, p.panel);
+                let note = view.blocked_note.as_deref();
+                let width = body.width().min(if note.is_some() { 440.0 } else { 300.0 });
+                let height = body.height().min(if note.is_some() { 188.0 } else { 92.0 });
+                let overlay = Rect::from_center_size(body.center(), vec2(width, height));
+                ui.painter().add(crate::simple::look::card(&p).paint(overlay));
                 let mut child =
-                    ui.new_child(egui::UiBuilder::new().id_salt(("exited", &row.id)).max_rect(overlay.shrink(12.0)));
-                child.vertical_centered(|ui| {
-                    ui.label(RichText::new("Process exited").color(p.foreground));
-                    ui.horizontal(|ui| {
-                        if view.resumable && can_resume && ui.button("Resume").clicked() {
+                    ui.new_child(egui::UiBuilder::new().id_salt(("exited", &row.id)).max_rect(overlay.shrink(14.0)));
+                child.set_clip_rect(body.intersect(ui.clip_rect()));
+                egui::ScrollArea::vertical().auto_shrink([false, true]).show(&mut child, |ui| {
+                    let title = if note.is_some() { "Task blocked" } else { "Process exited" };
+                    ui.label(RichText::new(title).font(p.ui(15.0)).strong().color(if note.is_some() {
+                        p.warning
+                    } else {
+                        p.foreground
+                    }));
+                    if let Some(note) = note {
+                        ui.add(egui::Label::new(RichText::new(note).font(p.ui(13.0)).color(p.foreground)).wrap());
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if note.is_some()
+                            && backend.management().is_some()
+                            && ui.button(crate::icons::with(crate::icons::SETTINGS, "Agent settings")).clicked()
+                        {
+                            client.management.show_section("Agents");
+                        }
+                        if view.resumable
+                            && can_resume
+                            && ui
+                                .button("Resume")
+                                .on_hover_text("Restart this session after resolving any setup issues.")
+                                .clicked()
+                        {
                             resume = Some(row.id.clone());
                         }
                         if can_close && ui.button("Close").clicked() {

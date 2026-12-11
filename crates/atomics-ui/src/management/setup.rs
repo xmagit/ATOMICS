@@ -146,22 +146,27 @@ fn steps(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client, info: &M
     let enabled = allowed(backend, &HostAction::SettingsTool { tool: SettingsTool::FinishSetup });
     let setup = &info.setup;
     ui.vertical_centered(|ui| {
-        note(ui, &p, "Everything here can wait, and Settings brings this screen back.");
+        note(ui, &p, "You can finish later in Settings → Getting started.");
     });
     if let Some(simple) = &setup.simple {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.add_enabled_ui(enabled && setup.job.is_none(), |ui| {
-                for (action, label, selected) in
-                    [(SetupAction::Simple, "Simple", simple.selected), (SetupAction::Full, "Full", !simple.selected)]
-                {
+                for (action, label, selected) in [
+                    (SetupAction::Simple, "Set up a VM", simple.selected),
+                    (SetupAction::Full, "Local setup", !simple.selected),
+                ] {
                     if ui.selectable_label(selected, label).clicked() {
                         tool(client, SettingsTool::RunSetup { action, value: None });
                     }
                 }
             });
         });
-        note(ui, &p, "Simple guides you to a hardened VM on this Mac. Full keeps the usual local setup.");
+        note(
+            ui,
+            &p,
+            "Choose where to set up agents. A virtual machine (VM) keeps their work separate from your Mac. Change the window layout in Settings.",
+        );
         if simple.selected {
             for row in &simple.steps {
                 step(ui, &p, row.done, &row.name, |ui| {
