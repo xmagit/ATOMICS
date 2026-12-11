@@ -382,13 +382,11 @@ impl Local<'_> {
             Command::ToggleChief => state.post(|state| state.toggle_chief()),
             Command::SetChiefDock(dock) => state.post(move |state| state.set_chief_dock(dock)),
             Command::SaveChiefPreferences => state.post(State::save_chief_preferences),
-            Command::VoiceToChief(text) => {
-                let quoted = format!("“{}”", truncate(&text, 60));
-                state.post(move |state| match state.send_to_chief(&text) {
-                    Ok(()) => state.toast(format!("Sent to the chief: {quoted}")),
-                    Err(error) => state.client_events.push(ClientEvent::VoiceFailed { text, error }),
-                })
-            }
+            Command::VoiceToChief(text) => state.post(move |state| {
+                if let Err(error) = state.send_to_chief(&text) {
+                    state.client_events.push(ClientEvent::VoiceFailed { text, error });
+                }
+            }),
             Command::EditConfig => state.post(State::edit_config),
             Command::CheckSandbox => state.post(|state| state.check_sandbox()),
             Command::Update => state.post(State::start_update),

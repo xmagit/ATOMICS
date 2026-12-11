@@ -43,10 +43,7 @@ pub fn slot(ui: &mut egui::Ui, id: &str, rect: Rect, contents: impl FnOnce(&mut 
 pub fn record_item(_ui: &egui::Ui, _name: &str, _response: &egui::Response) {
     #[cfg(feature = "test-support")]
     if !_ui.is_sizing_pass() {
-        _ui.ctx().data_mut(|data| {
-            data.get_temp_mut_or_default::<Vec<(String, Rect)>>(egui::Id::NULL.with("topbar-items"))
-                .push((_name.into(), _response.rect));
-        });
+        crate::flow::record_in_pass(_ui, "topbar-items", _name, _response.rect);
     }
 }
 
@@ -58,7 +55,11 @@ pub fn brand(ui: &mut egui::Ui, size: BrandSize, backend: &dyn Backend, client: 
         record_item(ui, "icon", &response);
     }
     if size != BrandSize::Mark || client.icon.is_none() {
-        let name = RichText::new("ATOMICS").strong().size(14.0).color(client.palette.accent).monospace();
+        let name = RichText::new("ATOMICS")
+            .size(13.0)
+            .variation("wght", 720.0)
+            .extra_letter_spacing(1.0)
+            .color(client.palette.foreground);
         let response = ui.label(name);
         record_item(ui, "brand", &response);
     }

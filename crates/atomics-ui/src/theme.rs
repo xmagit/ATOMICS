@@ -60,7 +60,7 @@ const fn rgb(hex: u32) -> Color32 {
 
 /// The height every button, tab and menu button has, whatever the theme's font, and their corners' radius.
 pub const CONTROL_HEIGHT: f32 = 22.0;
-pub const RADIUS: u8 = 4;
+pub const RADIUS: u8 = 6;
 
 /// The Codex mark's own colors, whichever theme it stands on.
 pub(crate) const CODEX_LILAC: Color32 = Color32::from_rgb(179, 153, 252);
@@ -274,8 +274,8 @@ impl Palette {
         visuals.panel_fill = p.panel;
         visuals.window_fill = p.overlay;
         visuals.window_stroke = Stroke::new(1.0, p.border);
-        visuals.window_corner_radius = egui::CornerRadius::same(6);
-        visuals.menu_corner_radius = egui::CornerRadius::same(6);
+        visuals.window_corner_radius = egui::CornerRadius::same(12);
+        visuals.menu_corner_radius = egui::CornerRadius::same(9);
         visuals.extreme_bg_color = p.background;
         visuals.text_edit_bg_color = Some(p.background);
         visuals.faint_bg_color = p.raised;
@@ -331,7 +331,7 @@ impl Palette {
         style.spacing.item_spacing = vec2(7.0, 4.0);
         // Menus: a little room around their items, and items as tall as the buttons that open them.
         style.spacing.menu_margin = egui::Margin::same(5);
-        style.visuals.menu_corner_radius = egui::CornerRadius::same(6);
+        style.visuals.menu_corner_radius = egui::CornerRadius::same(9);
         style.visuals.popup_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: shadow(p) };
         style.visuals.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: shadow(p) };
         // What can be clicked says so under the pointer.
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(parse_hex("nope"), None);
         let palette = builtin("claude");
         assert_eq!(palette.accent, rgb(0xd77757));
-        assert!(palette.mono_ui);
+        assert!(!palette.mono_ui);
         assert_eq!(palette.indexed(16), Color32::from_rgb(0, 0, 0));
         assert_eq!(palette.indexed(231), Color32::from_rgb(255, 255, 255));
         assert_eq!(palette.indexed(232), Color32::from_rgb(8, 8, 8));

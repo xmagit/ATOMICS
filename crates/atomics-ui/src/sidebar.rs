@@ -18,7 +18,7 @@ pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
         // Painted rather than a "▍" glyph, which proportional UI fonts lack.
         let (bar, _) = ui.allocate_exact_size(vec2(3.0, 12.0), Sense::hover());
         ui.painter().rect_filled(bar, 0.0, p.accent);
-        ui.label(RichText::new(title).size(10.5).color(p.muted).strong());
+        ui.label(RichText::new(title).size(10.5).variation("wght", 625.0).extra_letter_spacing(0.75).color(p.muted));
     });
     ui.add_space(1.0);
 }
@@ -153,12 +153,12 @@ pub fn new_work(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) {
     let ink = crate::simple::look::Ink::of(&p);
     let text = crate::simple::look::text("New work", 13.5, crate::simple::look::Weight::Medium, ink.primary);
     let content = match crate::icons::text(crate::icons::NEW, 15.0) {
-        Some(icon) => egui::Atoms::new((icon.color(ink.secondary), text)),
+        Some(icon) => egui::Atoms::new((icon.color(p.accent), text)),
         None => egui::Atoms::new(text),
     };
     let button = egui::Button::new(content)
-        .fill(if shown { lerp(p.sidebar, p.foreground, 0.07) } else { p.raised })
-        .stroke(if shown { Stroke::new(1.0, p.accent.gamma_multiply(0.6)) } else { Stroke::NONE })
+        .fill(if shown { lerp(p.sidebar, p.accent, 0.13) } else { p.raised })
+        .stroke(if shown { Stroke::new(1.0, p.accent.gamma_multiply(0.48)) } else { Stroke::NONE })
         .corner_radius(9)
         .min_size(vec2(ui.available_width(), 32.0));
     let response = ui.add(button);
@@ -380,8 +380,13 @@ pub fn boards(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) {
             continue;
         }
         let (mut detail, color) = crate::simple::plan_detail(backend, *index, row, false, &p);
-        if let Some(ago) = crate::home::last_active(row, backend) {
-            detail.push_str(&format!(" · {ago}"));
+        if !small && let Some(ago) = crate::home::last_active(row, backend) {
+            let dated = format!("{detail} · {ago}");
+            let label =
+                ui.painter().layout_no_wrap(dated.clone(), crate::flow::font(crate::simple::look::SMALL), color);
+            if label.size().x <= ui.available_width() - 40.0 {
+                detail = dated;
+            }
         }
         let response = ui
             .push_id(("board", &row.id), |ui| {

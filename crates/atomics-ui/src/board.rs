@@ -141,6 +141,10 @@ fn notebook(
                 ui.menu_button("Rules", |ui| {
                     ui.set_max_width(400.0);
                     ui.label(format!("Plan rules · revision {}", plan.rules.revision));
+                    if !plan.is_open() {
+                        ui.label(if plan.rules.text.is_empty() { "No rules were set." } else { &plan.rules.text });
+                        return;
+                    }
                     let key = egui::Id::unique(("rules-edit", &plan.id, plan.rules.revision));
                     let mut text =
                         ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| plan.rules.text.clone());
@@ -155,7 +159,10 @@ fn notebook(
                     ui.data_mut(|d| d.insert_temp(key, text));
                 });
             }
-            if coordination && ui.button(if plan.coordination.muted { "Unmute plan" } else { "Mute plan" }).clicked() {
+            if plan.is_open()
+                && coordination
+                && ui.button(if plan.coordination.muted { "Unmute plan" } else { "Mute plan" }).clicked()
+            {
                 client.send(Command::Coordination {
                     plan: index,
                     edit: atomics_core::notebook::Edit::Mute { task: None, muted: !plan.coordination.muted },
@@ -171,8 +178,45 @@ fn notebook(
         });
     });
     expanded.show_body_indented(&header.response, ui, |ui| {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        enum Page {
+            Entries,
+            Conversations,
+            History,
+        }
+        let key = ui.make_persistent_id(("board-notebook", &plan.id));
+        let mut page = ui.data(|d| d.get_temp::<Page>(key)).unwrap_or_else(|| {
+            if !plan.is_open() && plan.notebook.iter().any(|note| note.kind != atomics_core::notebook::Kind::Fact) {
+                Page::Conversations
+            } else {
+                Page::Entries
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (tab, label) in
+                [(Page::Entries, "Entries"), (Page::Conversations, "Conversations"), (Page::History, "History")]
+            {
+                if ui.selectable_label(page == tab, label).clicked() {
+                    page = tab;
+                    ui.data_mut(|d| d.insert_temp(key, page));
+                }
+            }
+        });
+        if page != Page::Entries {
+            egui::ScrollArea::vertical()
+                .id_salt(("board-activity", &plan.id, page))
+                .max_height((ui.available_height() * 0.6).clamp(200.0, 540.0))
+                .show(ui, |ui| {
+                    if page == Page::Conversations {
+                        crate::simple::notebook::show(ui, index, board, backend, client);
+                    } else {
+                        crate::simple::board_history::show(ui, index, board, backend, client);
+                    }
+                });
+            return;
+        }
         ui.label(RichText::new(explanation).color(p.muted).size(11.0));
-        if coordination {
+        if plan.is_open() && coordination {
             ui.horizontal_wrapped(|ui| {
                 for task in &plan.tasks {
                     let muted = plan.coordination.muted_tasks.contains(&task.id);
@@ -706,6 +750,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
     let mut reopen = false;
     let mut archive = false;
     let mut approve = false;
+    let mut approve_and_start = false;
     let mut dispatch_all = false;
     let mut integrate_accepted = false;
     let mut clean_plan = false;
@@ -782,6 +827,8 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
             }
         }
     };
+    let stack_actions = touch::stacks(touch) || (!plan.approved && !read_only && ui.available_width() < 720.0);
+    let briefs_saved = !client.briefs.pending(&plan.id);
     let mut main_buttons = |ui: &mut egui::Ui| {
         if read_only || total == 0 {
             return;
@@ -795,8 +842,20 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
             } else {
                 "Approve plan"
             };
-            approve = controls::primary(ui, label, touch, &p)
-                .on_hover_text("Approve pending task changes and start tasks marked Starts on approval")
+            let start = can(Command::ApproveAndStartPlan(index)) && can_dispatch;
+            if start {
+                // Starting must use the exact revision on screen. Never queue a launch behind an edit.
+                approve_and_start = ui
+                    .add_enabled_ui(briefs_saved, |ui| {
+                        controls::primary(ui, "Approve and start", touch, &p)
+                            .on_hover_text("Approve this plan and launch all ready workers")
+                            .on_disabled_hover_text("Waiting for your brief edits to save")
+                            .clicked()
+                    })
+                    .inner;
+            }
+            approve = if start { touch::button(ui, touch, label) } else { controls::primary(ui, label, touch, &p) }
+                .on_hover_text("Approve the plan. Only tasks marked Starts on approval launch automatically.")
                 .clicked();
         } else if finished && can_complete {
             // Every task accepted and integrated: completing is what is left to do.
@@ -827,7 +886,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                 ui.label(RichText::new(format!("{done}/{total} done")).color(p.muted).size(12.0));
             }
         }
-        if !touch::stacks(touch) {
+        if !stack_actions {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 end_buttons(ui);
                 main_buttons(ui);
@@ -885,7 +944,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
         ui.label(RichText::new(format!("integration branch: {integration}")).color(p.muted).size(11.0))
             .on_hover_text("Integrated tasks are merged into it, and tasks with dependencies branch from it");
     }
-    if touch::stacks(touch) {
+    if stack_actions {
         ui.horizontal_wrapped(|ui| {
             main_buttons(ui);
             end_buttons(ui);
@@ -1043,7 +1102,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.set_width(ui.available_width());
                         let title = ui.add(
-                            egui::Label::new(RichText::new(&task.title).font(p.ui(14.0)).color(p.foreground).strong())
+                            egui::Label::new(RichText::new(&task.title).font(p.ui(15.0)).variation("wght", 620.0).color(p.foreground))
                                 .sense(Sense::click()),
                         );
                         if touch::reach(ui, title).clicked() {
@@ -1062,7 +1121,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                         if task.is_scout() {
                             meta.push_str(" · scout: read-only, beside the builders");
                         }
-                        ui.label(RichText::new(meta).color(p.muted).size(11.0));
+                        ui.label(RichText::new(meta).color(p.muted).size(12.0));
                         if !approved {
                             ui.label(RichText::new("Needs approval").color(p.accent).size(11.0));
                             if task.start_on_approval {
@@ -1259,6 +1318,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
                     });
                 });
         });
+        crate::simple::look::surface_edges(ui.painter(), scope.response.rect.shrink(1.0), &p);
         if let Some((id, action, session)) = focus {
             crate::controls::remember_hover(ui, hover_id, &scope.response);
             let response = scope.response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1348,6 +1408,7 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
     // What was typed goes first when the field lets go, when typing pauses, or when the board asks for anything
     // else, so the host acts on these briefs. Once the host shows a brief, or can no longer take one, it is its own.
     let acting = approve
+        || approve_and_start
         || dispatch_all
         || reopen
         || archive
@@ -1410,7 +1471,9 @@ fn contents(ui: &mut egui::Ui, index: usize, mut board: BoardView, backend: &dyn
             }
         }
     }
-    if approve {
+    if approve_and_start && !client.briefs.pending(&plan_id) {
+        client.send(Command::ApproveAndStartPlan(index));
+    } else if approve {
         client.send(Command::ApprovePlan(index));
     }
     if integrate_accepted {

@@ -536,7 +536,10 @@ fn a_wide_window_draws_the_desktops_frame_without_the_hosts_own_items() {
         text = sized(&ctx, &mut world, &mut client, &mut view, WIDE, Vec::new());
     }
     assert!(!view.compact && client.touch.is_none());
-    assert!(Arc::ptr_eq(&client.palette, &view.looks.desktop) && client.palette.mono_ui, "the theme's monospace UI");
+    assert!(
+        Arc::ptr_eq(&client.palette, &view.looks.desktop) && !client.palette.mono_ui,
+        "the default proportional desktop UI"
+    );
     let has = |label: &str| text.iter().any(|t| t.starts_with(label));
     // The top bar, the chief docked with its terminal, the agent's tile with its approval, the plan's board.
     for shown in [
@@ -690,6 +693,24 @@ fn the_shell_follows_the_screen() {
     view.viewport.screen_short = 820.0;
     sized(&ctx, &mut world, &mut client, &mut view, (820.0, 1180.0), Vec::new());
     assert!(!view.compact);
+}
+
+#[test]
+fn pro_board_can_approve_and_start_in_one_click() {
+    for size in [PHONE, WIDE] {
+        let (ctx, mut world, mut client, mut view) = live_with(fake_host::many_plans());
+        let shown = settled(&ctx, &mut world, &mut client, &mut view, size);
+        let start = on(&shown, "Approve and start");
+        assert!(has(&shown, "Approve plan"));
+        drawn(&ctx, &mut world, &mut client, &mut view, size, click(start));
+        let sent = world.sent();
+        let mut approvals = sent.iter().filter_map(|m| match m {
+            Message::PlanCommand(c) if c.plan.as_deref() == Some("p1") => Some(&c.action),
+            _ => None,
+        });
+        assert!(matches!(approvals.next(), Some(atomics_core::ops::PlanAction::ApproveAndStart)));
+        assert!(approvals.next().is_none());
+    }
 }
 
 #[test]

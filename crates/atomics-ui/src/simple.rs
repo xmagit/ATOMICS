@@ -1496,9 +1496,13 @@ fn plan_actions(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) {
         icons::with(icons::NEW, look::text("New chat", look::BODY, Weight::Semibold, ink.primary)),
         egui::Atom::grow(),
     ))
+    .corner_radius(10)
+    .fill(lerp(p.raised, p.accent, 0.09))
     .stroke(Stroke::new(1.0, lerp(p.border, p.accent, 0.48)))
     .min_size(vec2(ui.available_width(), 40.0));
-    if ui.add(primary).clicked()
+    let response = ui.add(primary);
+    look::surface_edges(ui.painter(), response.rect, &p);
+    if response.clicked()
         && let Ok(token) = atomics_core::ticket_ui::request_id()
     {
         open_chat(backend, client, Some(format!("chat-{token}")));
@@ -2320,7 +2324,7 @@ pub fn chat(
         let roomy = composer.top() - body.top() >= 160.0 && composer.width() >= 420.0;
         let title_y = composer.top() - if roomy { 50.0 } else { 20.0 };
         if roomy {
-            look::welcome_mark(ui, pos2(composer.center().x, title_y - 65.0), &p);
+            look::welcome_mark(ui, body, pos2(composer.center().x, title_y - 65.0), &p);
             look::paint(
                 ui.painter(),
                 pos2(composer.center().x, composer.top() - 19.0),
@@ -2336,7 +2340,7 @@ pub fn chat(
             pos2(composer.center().x, title_y),
             Align2::CENTER_BOTTOM,
             heading,
-            look::DISPLAY,
+            if roomy { 29.0 } else { look::DISPLAY },
             Weight::Semibold,
             p.foreground,
         );
@@ -3593,10 +3597,22 @@ pub(crate) fn composer_input(
     };
     let dragging = ui.input(|i| !i.raw.hovered_files.is_empty());
     let id = ui.scope_id().with("simple-composer");
-    let mut frame = look::card(&p).corner_radius(12);
+    let mut frame = look::card(&p).corner_radius(16);
     let over = ui.rect_contains_pointer(rect);
     let hover = crate::controls::hover_amount(ui, id, over);
-    frame.stroke.color = lerp(frame.stroke.color, p.accent, 0.46 * hover);
+    let focused = ui.memory(|m| m.has_focus(id));
+    let emphasis = if focused { 0.65 } else { 0.40 * hover };
+    frame.stroke.color = lerp(frame.stroke.color, p.accent, emphasis);
+    frame.shadow.blur = 22;
+    frame.shadow.offset = [0, 7];
+    if emphasis > 0.0 {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            17,
+            Stroke::new(3.0, p.accent.gamma_multiply(0.16 * emphasis)),
+            StrokeKind::Outside,
+        );
+    }
     if dragging {
         frame.stroke = Stroke::new(2.0, p.accent);
     }
@@ -3749,7 +3765,7 @@ pub(crate) fn composer_input(
     // Lighter under the pointer and more so while pressed, as the theme's primary action is.
     let hover = crate::controls::hover_amount(ui, button.id, ready && button.hovered());
     let lift = if ready && button.is_pointer_button_down_on() { 0.26 } else { 0.14 * hover };
-    let fill = if ready { lerp(p.accent, p.on_accent, lift) } else { lerp(p.raised, p.border, 0.8) };
+    let fill = if ready { lerp(p.accent, p.on_accent, lift) } else { lerp(p.raised, p.accent, 0.16) };
     let send = crate::controls::lifted_rect(ui, &button, send);
     if ready {
         painter.rect_filled(send.translate(vec2(0.0, 2.0)), 9.0, crate::theme::shade(95));
@@ -3762,7 +3778,7 @@ pub(crate) fn composer_input(
         painter.rect_stroke(send.expand(2.0), 10.0, Stroke::new(1.5, p.accent), StrokeKind::Outside);
     }
     let c = send.center();
-    let ink = if ready { p.on_accent } else { p.quiet };
+    let ink = if ready { p.on_accent } else { lerp(p.muted, p.accent, 0.55) };
     painter.line_segment([pos2(c.x, c.y + 6.0), pos2(c.x, c.y - 6.0)], Stroke::new(2.0, ink));
     let head = vec![pos2(c.x - 5.0, c.y - 1.0), pos2(c.x, c.y - 6.0), pos2(c.x + 5.0, c.y - 1.0)];
     painter.add(egui::Shape::line(head, Stroke::new(2.0, ink)));
@@ -5094,12 +5110,9 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
         });
         child.add_space(12.0);
     }
-    let mut scroll =
-        egui::ScrollArea::vertical().id_salt(("simple-flow-scroll", &board.plan.id)).auto_shrink([false, false]);
-    if std::mem::take(&mut client.simple.reveal_inbox) {
-        scroll = scroll.vertical_scroll_offset(0.0);
-    }
-    scroll.show(&mut child, |ui| {
+    // Keep navigation in reach even at the bottom of a long conversation.
+    {
+        let ui = &mut child;
         // Where the tasks stand, and beside it the switch between the board live and its History.
         let width = ui.available_width();
         let gap = 16.0;
@@ -5122,6 +5135,14 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
             board_history::switch(ui, client);
         });
         ui.add_space(4.0);
+    }
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(("simple-flow-scroll", &board.plan.id, client.simple.face))
+        .auto_shrink([false, false]);
+    if std::mem::take(&mut client.simple.reveal_inbox) {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    scroll.show(&mut child, |ui| {
         let outputs = board.plan.outputs();
         if !outputs.is_empty() {
             crate::output::strip(ui, &outputs, &p);
@@ -5163,6 +5184,8 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
             });
         }
         if let Some(review) = board.plan.tasks.iter().find(|task| task.id == atomics_core::plan::REVIEW_TASK) {
+            let skipped = review.report.is_none()
+                && review.notes.iter().any(|note| note == atomics_core::plan::NOTHING_TO_REVIEW);
             let waiting = board.plan.tasks.iter().filter(|t| t.id != review.id && t.status != TaskStatus::Done).count();
             let (label, color) = match review.status {
                 TaskStatus::Planned => ("Final review queued", p.muted),
@@ -5174,6 +5197,7 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
                 }
                 TaskStatus::Review => ("Review verdict ready", p.warning),
                 TaskStatus::Blocked => ("Final review blocked", p.warning),
+                TaskStatus::Done if skipped => ("No review needed", p.success),
                 TaskStatus::Done => ("Final review passed", p.success),
             };
             let detail = match review.status {
@@ -5187,6 +5211,7 @@ fn flow_view(ui: &mut egui::Ui, rect: Rect, index: usize, backend: &dyn Backend,
                 TaskStatus::Running => "Inspecting the integrated changes".into(),
                 TaskStatus::Review => "The chief is assessing the verdict".into(),
                 TaskStatus::Blocked => "The review needs a follow-up".into(),
+                TaskStatus::Done if skipped => "All tasks finished without changes".into(),
                 TaskStatus::Done => "The chief accepted the reviewer’s verdict".into(),
             };
             let active = review.status != TaskStatus::Planned;
@@ -5764,12 +5789,12 @@ pub fn phone_top(ui: &mut egui::Ui, rect: Rect, backend: &dyn Backend, client: &
     }
 }
 
-mod board_history;
+pub(crate) mod board_history;
 mod history;
 pub mod look;
 pub(crate) mod model;
 mod new_plan;
-mod notebook;
+pub(crate) mod notebook;
 mod prose;
 mod setup;
 mod waves;

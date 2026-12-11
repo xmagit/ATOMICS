@@ -11,7 +11,7 @@ use crate::touch::{self, Touch};
 
 /// The action a view is there for: filled with the accent, lighter under the pointer.
 pub fn primary(ui: &mut Ui, text: impl Into<String>, touch: Option<Touch>, p: &Palette) -> Response {
-    let label = RichText::new(text.into()).color(p.on_accent);
+    let label = RichText::new(text.into()).variation("wght", 605.0).color(p.on_accent);
     ui.scope(|ui| {
         primary_style(ui, p);
         let response = ui.add(touch::sized(Button::new(label), touch));
@@ -34,6 +34,7 @@ pub(crate) fn primary_style(ui: &mut Ui, p: &Palette) {
         let fill = lerp(p.accent, p.on_accent, lift);
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0, lerp(fill, crate::theme::LIGHT, 0.16));
     }
 }
 

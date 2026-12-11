@@ -510,13 +510,27 @@ pub fn summary(ui: &mut egui::Ui, rows: &[Row], p: &Palette) -> Option<TaskStatu
 /// Where a widget was drawn, by name, for the interaction tests.
 pub fn record(ui: &egui::Ui, name: &str, rect: Rect) {
     #[cfg(any(test, feature = "test-support"))]
-    ui.ctx().data_mut(|data| {
-        let id = egui::Id::NULL.with("simple-shown");
-        let mut shown: Vec<(String, Rect)> = data.get_temp(id).unwrap_or_default();
-        shown.push((name.to_string(), rect));
-        data.insert_temp(id, shown);
-    });
+    record_in_pass(ui, "simple-shown", name, rect);
     let _ = (ui, name, rect);
+}
+
+/// Test features can be enabled in a live window by a workspace build. Reuse the
+/// allocation and retain only this pass, even when no test consumes the records.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn record_in_pass(ui: &egui::Ui, group: &str, name: &str, rect: Rect) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let id = egui::Id::NULL.with(group);
+    ui.ctx().data_mut(|data| {
+        let first = data.get_temp::<u64>(id) != Some(pass);
+        if first {
+            data.insert_temp(id, pass);
+        }
+        let shown = data.get_temp_mut_or_default::<Vec<(String, Rect)>>(id);
+        if first {
+            shown.clear();
+        }
+        shown.push((name.to_owned(), rect));
+    });
 }
 
 /// Draws the flow across the width the ui has, with its traffic at `now` (this client's clock), and returns
@@ -1073,13 +1087,25 @@ fn draw_row(
     card.fill = fill;
     card.stroke = stroke;
     painter.add(card.paint(rect.shrink(stroke.width)));
+    crate::simple::look::surface_edges(&painter, rect.shrink(stroke.width), p);
     let base = if narrow { NARROW_ROW } else { ROW };
     let first = Rect::from_min_size(rect.min, vec2(rect.width(), base));
     let title_y = if narrow { first.top() + 22.0 } else { first.center().y };
     agent_mark(&painter, pos2(first.left() + 24.0, title_y), row, p);
     let text_left = first.left() + 44.0;
     let chevron_x = first.right() - 18.0;
-    let title_room = if narrow { chevron_x - text_left - 96.0 } else { (first.width() * 0.36).clamp(150.0, 320.0) };
+    let working = row.working.as_ref().filter(|_| row.note.is_none());
+    let note = row.note.as_ref().or(working);
+    let room = (chevron_x - 14.0 - text_left).max(0.0);
+    let title_room = if narrow {
+        // Reserve the rendered status width. Approval messages can be much wider than a count.
+        let status_width = note.map_or(0.0, |text| {
+            painter.layout_no_wrap(text.clone(), font(13.0), p.muted).size().x.min(room * 0.46) + 10.0
+        });
+        (room - status_width).max(1.0)
+    } else {
+        (first.width() * 0.36).clamp(150.0, 320.0)
+    };
     let secondary = p.simple_text(p.muted, 7.0);
     let title_color = if row.status == TaskStatus::Planned { secondary } else { p.foreground };
     let title = truncated(&painter, &row.title, font(16.0), title_color, title_room);
@@ -1090,7 +1116,6 @@ fn draw_row(
     let h = title.size().y;
     if narrow {
         painter.galley(pos2(text_left, title_y - h / 2.0), title, title_color);
-        painter.text(pos2(text_left, title_y + h / 2.0 + 2.0), Align2::LEFT_TOP, who, font(14.0), secondary);
     } else {
         painter.galley(pos2(text_left, title_y - h + 1.0), title, title_color);
         let who = truncated(&painter, &who, font(14.0), secondary, title_room);
@@ -1116,6 +1141,13 @@ fn draw_row(
         action = Some(Action::Approve);
     }
     let preview_left = approve_left.or(preview_left);
+    if narrow {
+        let width = preview_left.unwrap_or(chevron_x) - text_left - 8.0;
+        if width > 16.0 {
+            let who = truncated(&painter, &who, font(14.0), secondary, width);
+            painter.galley(pos2(text_left, title_y + h / 2.0 + 2.0), who, secondary);
+        }
+    }
     // The track: right of the title on a wide panel, under it on a narrow one.
     let (track_left, track_right, track_y) = if narrow {
         (text_left, first.right() - 20.0, first.bottom() - 18.0)
@@ -1123,15 +1155,15 @@ fn draw_row(
         (text_left + title_room + 20.0, preview_left.unwrap_or(chevron_x - 18.0) - 12.0, title_y)
     };
     // A short word on where it stands: before the chevron on a narrow panel, over the track's start on a wide one.
-    let working = row.working.as_ref().filter(|_| row.note.is_none());
-    if let Some(note) = row.note.as_ref().or(working) {
+    if let Some(note) = note {
         let color = match row.live {
             Live::Waiting => p.warning,
             Live::Blocked => p.error,
             _ if working.is_some() => lerp(p.muted, p.accent, 0.55),
             _ => secondary,
         };
-        let galley = painter.layout_no_wrap(note.clone(), font(13.0), p.simple_text(color, 4.6));
+        let width = if narrow { room * 0.46 } else { track_right - track_left };
+        let galley = truncated(&painter, note, font(13.0), p.simple_text(color, 4.6), width.max(1.0));
         let pos = if narrow {
             pos2(chevron_x - 14.0 - galley.size().x, title_y - galley.size().y / 2.0)
         } else {
@@ -1179,7 +1211,8 @@ fn approve_chip(
     let response = ui.interact(chip, ui.scope_id().with(("approve", &row.id)), Sense::click());
     record(ui, &format!("approve:{}", row.id), chip);
     let hover = crate::controls::hover_amount(ui, response.id, response.hovered());
-    ui.painter().rect_filled(chip, chip.height() / 2.0, lerp(p.accent, p.foreground, 0.12 * hover));
+    ui.painter().rect_filled(chip, 7.0, lerp(p.accent, p.foreground, 0.12 * hover));
+    crate::simple::look::surface_edges(ui.painter(), chip, p);
     ui.painter().galley(chip.min + vec2(10.0, 5.0), galley, p.on_accent);
     let hint = if label.starts_with("Approve all") {
         "The chief added or changed several tasks: this approves them all, and starts those it asked to start"
@@ -1754,6 +1787,20 @@ mod tests {
             );
             assert!(one.rows.iter().all(|card| !card.intersects(badge)), "{width}: {badge:?}");
         }
+    }
+
+    #[test]
+    fn layout_records_only_keep_the_current_pass_without_a_test_draining_them() {
+        let ctx = egui::Context::default();
+        for _ in 0..100 {
+            ctx.run_ui(Default::default(), |ui| {
+                record(ui, "first", Rect::ZERO);
+                record(ui, "second", Rect::ZERO);
+            })
+            .drop_without_applying_deltas();
+        }
+        let shown: Vec<(String, Rect)> = ctx.data(|d| d.get_temp(egui::Id::NULL.with("simple-shown")).unwrap());
+        assert_eq!(shown, [("first".into(), Rect::ZERO), ("second".into(), Rect::ZERO)]);
     }
 
     #[test]

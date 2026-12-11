@@ -866,6 +866,10 @@ impl TaskStatus {
 /// Id of the review task every plan ends with.
 pub const REVIEW_TASK: &str = "review";
 
+/// The final review's note when no task changed anything.
+pub const NOTHING_TO_REVIEW: &str =
+    "Nothing to review: every task in this plan finished without changes, so no reviewer was started.";
+
 impl Plan {
     /// The board's scout, if it has one.
     pub fn scout_task(&self) -> Option<&Task> {

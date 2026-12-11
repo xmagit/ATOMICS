@@ -554,6 +554,12 @@ impl State {
                 state.worktrees_at = None;
                 state.record_worktree_cleanup(&plan.id, &cleaned, None);
                 let mut notes = cleaned.notes.clone();
+                // Branch names remain in the cleanup log. A large board needs only one notice.
+                let kept = notes.iter().filter(|note| note.starts_with("Kept branch ")).count();
+                if kept > 1 {
+                    notes.retain(|note| !note.starts_with("Kept branch "));
+                    notes.push(format!("Kept {kept} unmerged branches."));
+                }
                 if let Some(record) = state.plans.iter().find(|p| p.id == plan.id).and_then(|p| p.worktrees.as_ref()) {
                     notes.insert(0, format!("Board closed. {}", record.summary()));
                 }

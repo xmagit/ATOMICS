@@ -33,14 +33,20 @@ pub fn page(ui: &mut egui::Ui, backend: &dyn Backend, client: &mut Client) {
     };
     let background = client.palette.background;
     egui::Panel::bottom("setup-actions")
-        .frame(egui::Frame::new().fill(background).inner_margin(egui::Margin::symmetric(0, 10)))
+        .frame(egui::Frame::new().fill(client.palette.panel).inner_margin(egui::Margin::symmetric(0, 10)))
         .show(ui, |ui| column(ui, &mut |ui| actions(ui, backend, client, &info)));
     egui::CentralPanel::default().frame(egui::Frame::new().fill(background)).show(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             column(ui, &mut |ui| {
-                ui.add_space(24.0);
+                ui.add_space(12.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("ATOMICS").size(28.0).strong().color(client.palette.accent));
+                    ui.label(
+                        RichText::new("ATOMICS")
+                            .size(24.0)
+                            .variation("wght", 720.0)
+                            .extra_letter_spacing(2.0)
+                            .color(client.palette.foreground),
+                    );
                 });
                 if let Some(text) = backend.notices().toast {
                     ui.add(egui::Label::new(RichText::new(text).color(client.palette.warning)).wrap());
@@ -117,13 +123,23 @@ pub(super) fn track(ctx: &egui::Context, backend: &dyn Backend, client: &mut Cli
 
 /// A numbered step's heading, and what it holds under it.
 fn step(ui: &mut egui::Ui, p: &Palette, done: bool, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        mark(ui, if done { Mark::Check } else { Mark::Ring }, if done { p.accent } else { p.muted });
-        ui.label(RichText::new(title).strong().size(15.0).color(p.foreground));
-    });
-    ui.add_space(2.0);
-    ui.indent(title, body);
+    ui.add_space(8.0);
+    let margin = if ui.available_width() < 440.0 { 5 } else { 14 };
+    let frame = egui::Frame::new()
+        .fill(crate::theme::lerp(p.panel, p.raised, 0.45))
+        .stroke(egui::Stroke::new(1.0, p.separator))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(margin, 5))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                mark(ui, if done { Mark::Check } else { Mark::Ring }, if done { p.success } else { p.accent });
+                ui.label(RichText::new(title).variation("wght", 625.0).size(15.0).color(p.foreground));
+            });
+            ui.add_space(2.0);
+            ui.indent(title, body);
+        });
+    crate::simple::look::surface_edges(ui.painter(), frame.response.rect, p);
 }
 
 /// A row's button that puts a command on the clipboard, with its text in plain sight. Where the host knows no command,

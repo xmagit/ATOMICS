@@ -1306,7 +1306,7 @@ impl State {
         {
             state.mark_dirty();
         }
-        if !message.delivered.is_empty() {
+        if !message.delivered.is_empty() && !self.sessions[index].chief {
             self.toast(format!("Delivered {} queued message(s) to {title}", message.delivered.len()));
         }
         if matches!(event.name.as_str(), "SessionStart" | "UserPromptSubmit" | "Stop") {

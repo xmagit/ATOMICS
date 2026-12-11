@@ -565,7 +565,7 @@ pub fn folder_trust_menu(screen: &str) -> Option<FolderTrustMenu> {
             rows.iter().rposition(|row| row.trim_start_matches('❯').trim_start() == "No, exit")?,
             true,
         ),
-        "enter continue · esc quit" | "enter continue · esc back" => {
+        "enter continue · esc quit" | "enter continue · esc back" | "enter continue · esc back · ⌃c quit" => {
             let start = rows.iter().rposition(|row| choice(row).is_none())? + 1;
             (FOLDER_ACCESS_TITLE, start, false)
         }
@@ -843,7 +843,11 @@ pub fn codex_restricted_folder(screen: &str) -> Option<Cow<'_, str>> {
     let mut rows = active_menu_rows(screen).lines().rev().filter(|row| !row.trim().is_empty());
     match (rows.next()?.trim(), rows.next()?.trim(), rows.next()?.trim()) {
         ("enter continue · esc quit", "2. Quit", "› 1. Open restricted")
-        | ("enter continue · esc back", "2. Back to Agent Command Center", "› 1. Open restricted") => {}
+        | (
+            "enter continue · esc back" | "enter continue · esc back · ⌃c quit",
+            "2. Back to Agent Command Center",
+            "› 1. Open restricted",
+        ) => {}
         _ => return None,
     }
     let mut body = Vec::new();
@@ -1959,6 +1963,7 @@ mod tests {
         for (screen, folder) in [
             (include_str!("../tests/fixtures/codex-0.166-folder-restricted.txt"), Some("/home/atomics/repos")),
             (include_str!("../tests/fixtures/codex-0.170-folder-restricted.txt"), Some("/home/atomics/repos")),
+            (include_str!("../tests/fixtures/codex-0.177-folder-restricted.txt"), Some("/home/atomics/repos/probe01")),
             (include_str!("../tests/fixtures/codex-0.166-folder-trust.txt"), None),
             (include_str!("../tests/fixtures/codex-0.170-folder-trust.txt"), None),
         ] {
