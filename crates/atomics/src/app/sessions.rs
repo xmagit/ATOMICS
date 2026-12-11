@@ -3056,6 +3056,7 @@ impl State {
         let mut queued = 0;
         let mut held = 0;
         let mut verifying = 0;
+        let chief_chat = sessions.len() == 1 && self.chief_session_id() == Some(sessions[0].as_str());
         for id in sessions {
             let steer = |op| {
                 let action = SessionAction::Steer { session: id.clone(), text: text.clone(), now, simple };
@@ -3068,6 +3069,10 @@ impl State {
                 Outcome::Done { .. } => typed += 1,
                 _ => {}
             }
+        }
+        // The conversation already shows the outgoing message and its receipt.
+        if chief_chat && (typed > 0 || verifying > 0) {
+            return;
         }
         let mut parts = Vec::new();
         if verifying > 0 {

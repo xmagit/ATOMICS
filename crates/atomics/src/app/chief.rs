@@ -307,7 +307,11 @@ impl State {
     /// Sends `text` to the chief, starting it with `text` as its first prompt when it is not
     /// running, and opens its window with the terminal focused.
     pub(super) fn send_to_chief(&mut self, text: &str) -> Result<(), String> {
-        self.chief_delivery(text)?;
+        match self.chief_delivery(text)? {
+            Delivery::Held => self.toast("Your message will be sent when the chief is ready"),
+            Delivery::Queued => self.toast("Message queued for the chief"),
+            _ => {}
+        }
         self.chief_open = true;
         self.focus_terminal = self.chief_session_id().map(str::to_owned);
         Ok(())

@@ -392,6 +392,23 @@ mod tests {
     }
 
     #[test]
+    fn chief_chat_only_toasts_when_a_message_must_wait() {
+        with_app("app::threads::tests::chief_chat_only_toasts_when_a_message_must_wait", |app, _| {
+            let state = &mut *app.runtime;
+            let mut session = chief("workspace", "", &state.launch_dir);
+            session.terminal = Some(idle_terminal(state, &state.launch_dir));
+            state.sessions = vec![session];
+            state.store.active_chief_chat.clear();
+            state.toast = None;
+            state.steer_sessions(vec!["workspace".into()], "hello".into(), false, true);
+            assert!(state.toast.is_none(), "{:?}", state.toast);
+            state.sessions[0].approval_hold = true;
+            state.send_to_chief("later").unwrap();
+            assert!(state.toast.as_ref().unwrap().0.contains("when the chief is ready"));
+        });
+    }
+
+    #[test]
     fn a_boards_news_go_to_its_own_chief_and_to_the_lead_while_that_rests() {
         with_app(
             "app::threads::tests::a_boards_news_go_to_its_own_chief_and_to_the_lead_while_that_rests",

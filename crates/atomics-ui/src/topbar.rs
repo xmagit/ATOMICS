@@ -43,10 +43,7 @@ pub fn slot(ui: &mut egui::Ui, id: &str, rect: Rect, contents: impl FnOnce(&mut 
 pub fn record_item(_ui: &egui::Ui, _name: &str, _response: &egui::Response) {
     #[cfg(feature = "test-support")]
     if !_ui.is_sizing_pass() {
-        _ui.ctx().data_mut(|data| {
-            data.get_temp_mut_or_default::<Vec<(String, Rect)>>(egui::Id::NULL.with("topbar-items"))
-                .push((_name.into(), _response.rect));
-        });
+        crate::flow::record_in_pass(_ui, "topbar-items", _name, _response.rect);
     }
 }
 

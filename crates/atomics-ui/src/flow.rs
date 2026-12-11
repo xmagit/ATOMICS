@@ -510,13 +510,27 @@ pub fn summary(ui: &mut egui::Ui, rows: &[Row], p: &Palette) -> Option<TaskStatu
 /// Where a widget was drawn, by name, for the interaction tests.
 pub fn record(ui: &egui::Ui, name: &str, rect: Rect) {
     #[cfg(any(test, feature = "test-support"))]
-    ui.ctx().data_mut(|data| {
-        let id = egui::Id::NULL.with("simple-shown");
-        let mut shown: Vec<(String, Rect)> = data.get_temp(id).unwrap_or_default();
-        shown.push((name.to_string(), rect));
-        data.insert_temp(id, shown);
-    });
+    record_in_pass(ui, "simple-shown", name, rect);
     let _ = (ui, name, rect);
+}
+
+/// Test features can be enabled in a live window by a workspace build. Reuse the
+/// allocation and retain only this pass, even when no test consumes the records.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn record_in_pass(ui: &egui::Ui, group: &str, name: &str, rect: Rect) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let id = egui::Id::NULL.with(group);
+    ui.ctx().data_mut(|data| {
+        let first = data.get_temp::<u64>(id) != Some(pass);
+        if first {
+            data.insert_temp(id, pass);
+        }
+        let shown = data.get_temp_mut_or_default::<Vec<(String, Rect)>>(id);
+        if first {
+            shown.clear();
+        }
+        shown.push((name.to_owned(), rect));
+    });
 }
 
 /// Draws the flow across the width the ui has, with its traffic at `now` (this client's clock), and returns
@@ -1773,6 +1787,20 @@ mod tests {
             );
             assert!(one.rows.iter().all(|card| !card.intersects(badge)), "{width}: {badge:?}");
         }
+    }
+
+    #[test]
+    fn layout_records_only_keep_the_current_pass_without_a_test_draining_them() {
+        let ctx = egui::Context::default();
+        for _ in 0..100 {
+            ctx.run_ui(Default::default(), |ui| {
+                record(ui, "first", Rect::ZERO);
+                record(ui, "second", Rect::ZERO);
+            })
+            .drop_without_applying_deltas();
+        }
+        let shown: Vec<(String, Rect)> = ctx.data(|d| d.get_temp(egui::Id::NULL.with("simple-shown")).unwrap());
+        assert_eq!(shown, [("first".into(), Rect::ZERO), ("second".into(), Rect::ZERO)]);
     }
 
     #[test]
