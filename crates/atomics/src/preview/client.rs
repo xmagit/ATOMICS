@@ -828,6 +828,10 @@ mod tests {
     #[test]
     fn a_direct_port_only_preview_can_open_ipv6() {
         let (v6, _ipv4) = crate::preview::test_ports::ipv6_only();
+        // On macOS a bound but non-listening TCP socket drops SYNs instead of refusing them.
+        // Leave the port unbound so the IPv4 probe actually gets ConnectionRefused.
+        #[cfg(target_os = "macos")]
+        drop(_ipv4);
         let address = serve_on(v6, b"HTTP/");
         let preview = Preview { port: address.port(), path: "/demo".into(), ..Default::default() };
         assert_eq!(
