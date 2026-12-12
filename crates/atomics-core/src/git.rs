@@ -1430,6 +1430,15 @@ pub fn check_branch_name(repo: &Path, branch: &str, base_ref: &str) -> Result<()
 /// asked again: approving and dispatching a plan check every task's branch, under the lock the window waits on.
 fn valid_ref_name(repo: &Path, name: &str) -> bool {
     static ACCEPTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    // Generated task refs use only these characters. No empty components, dots,
+    // escapes or revision syntax. Keep Git as the authority for all other names.
+    if name.starts_with("refs/heads/")
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    {
+        return ensure_git_allowed(repo).is_ok();
+    }
     // A folder git is refused in still refuses, as running git there would.
     if ACCEPTED.lock().unwrap_or_else(|e| e.into_inner()).contains(name) {
         return ensure_git_allowed(repo).is_ok();
@@ -2827,6 +2836,25 @@ pub(crate) mod tests {
         git(&repo, &["update-ref", "refs/tags/task", &commit_of(&repo, "refs/heads/main").unwrap().unwrap()]).unwrap();
         assert_eq!(merge(&into, "task").unwrap(), Merge::UpToDate);
         assert!(integrate(&repo, &task, "decoy", "wrong task", "integration", &into, "main").is_err());
+    }
+
+    #[test]
+    fn task_branch_validation_agrees_with_git() {
+        let (_dir, repo) = project();
+        for branch in [
+            "atomics/sample-1/run_2",
+            "task",
+            "task//a",
+            "task/",
+            "task/a.lock",
+            "task/a..b",
+            "task/.bad",
+            "task/with.dot",
+            "task/a b",
+        ] {
+            let name = format!("refs/heads/{branch}");
+            assert_eq!(valid_ref_name(&repo, &name), git(&repo, &["check-ref-format", &name]).is_ok(), "{branch}");
+        }
     }
 
     #[test]

@@ -292,6 +292,7 @@ enum Role<'a> {
 }
 
 struct AgentLaunch {
+    host_cache_env: Vec<(String, String)>,
     origin: ControlOrigin,
     id: String,
     agent: atomics_core::config::AgentConfig,
@@ -441,6 +442,7 @@ struct Launch {
 
 /// A background worktree job completed all preparation needed before launch.
 struct PreparedWorktree {
+    project: Option<PathBuf>,
     path: PathBuf,
     /// The context applied on the serial identity worker, checked again before launch.
     identity: Option<atomics_core::identity::Identity>,

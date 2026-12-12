@@ -722,20 +722,23 @@ impl Terminal {
     }
 
     pub fn shutdown(&self) {
-        if self.stopped.swap(true, Ordering::AcqRel) {
-            return;
+        Self::shutdown_batch(std::iter::once(self));
+    }
+
+    /// Stop every leader before taking one descendant snapshot for the whole batch.
+    /// Interactive shells may have put their children into separate process groups.
+    pub(crate) fn shutdown_batch<'a>(terminals: impl IntoIterator<Item = &'a Self>) {
+        let terminals: Vec<_> = terminals.into_iter().filter(|t| !t.stopped.swap(true, Ordering::AcqRel)).collect();
+        for terminal in &terminals {
+            unsafe {
+                libc::kill(-(terminal.process_id as i32), libc::SIGSTOP);
+            }
         }
-        // alacritty creates a new session/process group with setsid before exec.
-        // Stop it before taking the descendant snapshot so the leader cannot spawn more work.
-        // Interactive shells can give jobs their own groups; those must go away too.
-        let leader = self.process_id as i32;
-        unsafe {
-            libc::kill(-leader, libc::SIGSTOP);
-        }
-        if !self.exited()
-            && let Some(rows) = process_groups()
+        let mut owned: std::collections::HashSet<_> =
+            terminals.iter().filter(|t| !t.exited()).map(|t| t.process_id as i32).collect();
+        if !owned.is_empty()
+            && let Some(rows) = process_groups(&owned)
         {
-            let mut owned = std::collections::HashSet::from([leader]);
             loop {
                 let before = owned.len();
                 for row in &rows {
@@ -754,10 +757,12 @@ impl Terminal {
                 }
             }
         }
-        unsafe {
-            libc::kill(-leader, libc::SIGKILL);
+        for terminal in terminals {
+            unsafe {
+                libc::kill(-(terminal.process_id as i32), libc::SIGKILL);
+            }
+            let _ = terminal.sender.send(Msg::Shutdown);
         }
-        let _ = self.sender.send(Msg::Shutdown);
     }
 
     /// The desktop's pane size. Applied at once, unless a remote lease holder asked for its own
@@ -768,9 +773,45 @@ impl Terminal {
     }
 }
 
+/// On macOS a system-wide ps can stall the window even for a single idle terminal.
+/// Walk only the stopped leaders' descendants. Fall back to the full snapshot if
+/// the tree is unusually large or changes underneath us.
+#[cfg(target_os = "macos")]
+fn descendant_groups(leaders: &std::collections::HashSet<i32>) -> Option<Vec<[i32; 3]>> {
+    let mut pending: Vec<_> = leaders.iter().copied().collect();
+    let mut rows = Vec::new();
+    let mut children = [0i32; 128];
+    while let Some(parent) = pending.pop() {
+        let bytes = std::mem::size_of_val(&children) as libc::c_int;
+        // SAFETY: libproc receives the size in bytes and returns the number of PIDs.
+        let count = unsafe { libc::proc_listchildpids(parent, children.as_mut_ptr().cast(), bytes) };
+        let count = usize::try_from(count).ok()?;
+        if count >= children.len() || rows.len() + count > 256 {
+            return None;
+        }
+        for &pid in &children[..count] {
+            // SAFETY: proc_bsdinfo contains integer fields and fixed byte buffers.
+            let mut info = unsafe { std::mem::zeroed::<libc::proc_bsdinfo>() };
+            let size = std::mem::size_of_val(&info) as libc::c_int;
+            // SAFETY: the buffer matches PROC_PIDTBSDINFO and has exactly size bytes.
+            let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+            if read != size || info.pbi_pid != pid as u32 || info.pbi_ppid != parent as u32 {
+                return None;
+            }
+            rows.push([pid, parent, info.pbi_pgid as i32]);
+            pending.push(pid);
+        }
+    }
+    Some(rows)
+}
+
 /// System locations work with a minimal PATH. Profile fallbacks must be absolute,
 /// so empty entries, `.` and relative folders cannot select a program in the working directory.
-fn process_groups() -> Option<Vec<[i32; 3]>> {
+fn process_groups(_leaders: &std::collections::HashSet<i32>) -> Option<Vec<[i32; 3]>> {
+    #[cfg(target_os = "macos")]
+    if let Some(rows) = descendant_groups(_leaders) {
+        return Some(rows);
+    }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let candidates = ["/bin/ps", "/usr/bin/ps", "/run/current-system/sw/bin/ps"]
         .map(PathBuf::from)
@@ -1285,6 +1326,35 @@ mod tests {
                 assert_eq!(unsafe { libc::kill(child, 0) }, -1, "worker survived");
             }
         }
+    }
+
+    #[test]
+    fn batch_shutdown_only_stops_the_selected_terminals() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let spawn = || {
+            Terminal::spawn(
+                crate::host::Wake::default(),
+                Vec::new(),
+                crate::test_support::program("sleep"),
+                vec!["60".into()],
+                dir.path(),
+                Default::default(),
+                100,
+            )
+            .unwrap()
+        };
+        let (one, two, survivor) = (spawn(), spawn(), spawn());
+        // Shutdown can stop the PTY listener before its exit event. Check the
+        // actual process groups, as in the single-terminal cleanup test.
+        let groups = [one.process_id as i32, two.process_id as i32];
+        Terminal::shutdown_batch([&one, &two, &one]);
+        drop((one, two));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while groups.iter().any(|pid| unsafe { libc::kill(-*pid, 0) == 0 }) {
+            assert!(Instant::now() < deadline, "a selected terminal survived shutdown");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(unsafe { libc::kill(survivor.process_id as i32, 0) }, 0);
     }
 
     #[test]

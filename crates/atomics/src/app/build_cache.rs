@@ -328,6 +328,10 @@ impl State {
                     let mut partial = Vec::new();
                     for (path, config, pending) in targets {
                         crate::lifecycle::wait_for(&jobs, None, Some(&path));
+                        // Board cleanup may have removed the whole checkout while we waited.
+                        if matches!(path.try_exists(), Ok(false)) {
+                            continue;
+                        }
                         if crate::sandbox::installed(&sbx)
                             && !crate::sandbox::build_cache_users(&paths::atomics_home(), &sbx, &path)
                                 .is_ok_and(|users| users.is_empty())

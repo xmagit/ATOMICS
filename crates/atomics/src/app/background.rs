@@ -236,6 +236,8 @@ impl State {
                 let mut launch = launch;
                 if let AgentRuntime::Sandbox(sandbox) = &mut launch.runtime {
                     sandbox.cache_env = cache_env;
+                } else {
+                    launch.host_cache_env = cache_env;
                 }
                 let (guard, alerts) = guard.unzip();
                 if let Some(alerts) = alerts.filter(|alerts| !alerts.is_empty()) {
@@ -275,6 +277,11 @@ impl State {
         while let Ok((branch, result, launch, common)) = self.worktree_rx.try_recv() {
             changed = true;
             if let Ok(prepared) = &result {
+                // Resolve once on the checkout worker, before identity, isolation and launch
+                // consult the same project. Its policy is still read afresh at launch.
+                if let Some(project) = &prepared.project {
+                    self.project_roots.insert(prepared.path.clone(), project.clone());
+                }
                 let identity = self.project_identity(&prepared.path);
                 if prepared.identity.as_ref() != Some(&identity) && self.tickets.workspace_identity_error.is_none() {
                     let tx = self.worktree_tx.clone();
