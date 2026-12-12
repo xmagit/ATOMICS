@@ -481,6 +481,9 @@ impl State {
         if !cwd.is_dir() {
             return Err(format!("{} is not a folder", cwd.display()));
         }
+        if let Some(why) = workspace::untrusted(&cwd) {
+            return Err(why);
+        }
         let id = self
             .next_session_id
             .take()
@@ -510,6 +513,7 @@ impl State {
             self.cli_hook_version(cli, resolve_program(&agent.command[0]));
         }
         let launch = AgentLaunch {
+            host_cache_env: Vec::new(),
             origin,
             id: id.clone(),
             agent,
@@ -611,6 +615,8 @@ impl State {
             });
         let handoff = launch.handoff.is_some();
         let oauth = self.tickets.sign.oauth();
+        let cache = (!chief && launch.agent.kind != AgentKind::Shell).then(|| self.project_config(&launch.cwd).cache);
+        let jobs = self.running_lifecycle();
         std::thread::spawn(move || {
             let project = workspace::project_root(&secret_cwd).ok();
             let ready = (|| {
@@ -648,7 +654,14 @@ impl State {
                             relay.revoke(grant);
                         }
                     })
-                    .map(|grant| super::PreparedLaunch { grant, masks, ..Default::default() })
+                    .map(|grant| {
+                        // Cache discovery and linking can spawn several Git processes per worker.
+                        // Keep them on this preparation thread along with the credential lookups.
+                        let root = crate::build_cache::root(&secret_cwd);
+                        crate::lifecycle::wait_for(&jobs, None, Some(&root));
+                        let cache_env = crate::build_cache::host_env(&secret_cwd, &root, cache.as_ref());
+                        super::PreparedLaunch { grant, masks, cache_env, ..Default::default() }
+                    })
             })()
             .map_err(|error: anyhow::Error| super::NotPrepared::Other(error.to_string()));
             let _ = tx.send(ready);
@@ -922,6 +935,7 @@ impl State {
         cli_hooks: bool,
     ) -> Result<String, String> {
         let AgentLaunch {
+            host_cache_env,
             id,
             agent,
             cwd,
@@ -1010,7 +1024,11 @@ impl State {
             // With no id, Codex's resume command opens its picker. A positional prompt would be read as an id.
             None
         } else if !chief && agent.kind != AgentKind::Shell {
-            let root = workspace::project_root(&cwd).unwrap_or_else(|_| cwd.clone());
+            let root = self
+                .project_roots
+                .get(&cwd)
+                .cloned()
+                .unwrap_or_else(|| workspace::project_root(&cwd).unwrap_or_else(|_| cwd.clone()));
             let section = atomics_core::repo_workflow::RepoWorkflow::read(&root).agent_section();
             if section.is_empty() { prompt } else { Some(format!("{}{section}", prompt.unwrap_or_default())) }
         } else {
@@ -1060,26 +1078,7 @@ impl State {
             if let Some(jobserver) = &self.jobserver {
                 env.extend(jobserver.env());
             }
-            if crate::build_cache::lean_worktree(&cwd) {
-                let cache = self.project_config(&cwd).cache;
-                let lean = !chief && agent.kind != AgentKind::Shell;
-                let policy = if lean { cache.clone() } else { Default::default() };
-                let setup = crate::build_cache::link(
-                    &paths::atomics_home(),
-                    &crate::build_cache::root(&cwd),
-                    &policy,
-                    crate::build_cache::Domain::Host,
-                );
-                let mut cache_env = if lean { crate::build_cache::agent_env(&cwd, &cache) } else { Default::default() };
-                match setup {
-                    Ok(setup) => setup.filter_env(&mut cache_env),
-                    Err(error) => {
-                        eprintln!("ATOMICS: cache setup skipped: {error:#}");
-                        crate::build_cache::CacheSetup { skipped: vec![PathBuf::from("/")] }.filter_env(&mut cache_env);
-                    }
-                }
-                env.extend(cache_env);
-            }
+            env.extend(host_cache_env);
             env.extend(crate::governor::toolchain_env(&cwd, &self.config.resources, self.governor.cores));
         }
 

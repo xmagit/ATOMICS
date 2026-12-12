@@ -10,7 +10,16 @@ use atomics_core::machine::{BuildOutput, Disk};
 use atomics_core::{git, paths};
 
 pub fn root(cwd: &Path) -> PathBuf {
-    git::worktree_of(cwd).map(|w| w.root).unwrap_or_else(|| cwd.to_path_buf())
+    // Linked task checkouts normally arrive at their root. Verify the gitdir and
+    // its backlink without spawning Git. Fall back for subdirectories and unusual layouts.
+    if cwd.join(".git").is_file()
+        && let Ok(pins) = git::resolve_pins(cwd)
+        && pins.git_dir.is_some()
+        && pins.git_dir != pins.common_dir
+    {
+        return pins.work_tree;
+    }
+    git::worktree_root(cwd).unwrap_or_else(|| cwd.to_path_buf())
 }
 
 pub fn lean_worktree(cwd: &Path) -> bool {
@@ -26,8 +35,23 @@ pub fn machine_cache() -> PathBuf {
         .join("atomics/sccache-host-v2")
 }
 
-pub fn agent_env(cwd: &Path, config: &CacheConfig) -> BTreeMap<String, String> {
-    let root = root(cwd);
+pub fn host_env(cwd: &Path, root: &Path, cache: Option<&CacheConfig>) -> Vec<(String, String)> {
+    if linked_worktree(root).is_err() {
+        return Vec::new();
+    }
+    let setup = link(&paths::atomics_home(), root, cache.unwrap_or(&CacheConfig::default()), Domain::Host);
+    let mut env = cache.map(|config| agent_env(cwd, root, config)).unwrap_or_default();
+    match setup {
+        Ok(setup) => setup.filter_env(&mut env),
+        Err(error) => {
+            eprintln!("ATOMICS: cache setup skipped: {error:#}");
+            CacheSetup { skipped: vec![PathBuf::from("/")] }.filter_env(&mut env);
+        }
+    }
+    env.into_iter().collect()
+}
+
+fn agent_env(cwd: &Path, root: &Path, config: &CacheConfig) -> BTreeMap<String, String> {
     let cargo = root.join("Cargo.toml").is_file();
     let user_config = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or_else(|| paths::home().join(".cargo"));
     let wrapper_set = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]
@@ -46,7 +70,7 @@ pub fn agent_env(cwd: &Path, config: &CacheConfig) -> BTreeMap<String, String> {
     } else {
         config.agent_env(cargo, program, &cache.to_string_lossy(), |key| std::env::var(key).ok())
     };
-    resolve_env_paths(&paths::atomics_home(), &root, config, &mut env);
+    resolve_env_paths(&paths::atomics_home(), root, config, &mut env);
     if !env.contains_key("SCCACHE_DIR") {
         for key in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
             if env.get(key).is_some_and(|value| atomics_core::cache::is_sccache(value)) {

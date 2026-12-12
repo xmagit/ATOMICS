@@ -177,6 +177,16 @@ impl State {
             for path in outputs {
                 self.schedule_cache_cleanup(&path);
             }
+            if close.len() > 1 {
+                Terminal::shutdown_batch(
+                    self.sessions.iter().filter(|s| close.contains(&s.id)).filter_map(|s| s.terminal.as_ref()),
+                );
+            }
+            // The whole-board cleanup below will cover these sessions. Do not queue
+            // another cleanup of the same worktree for each one we close here.
+            if completed {
+                self.cleaning_plan = Some(self.plans[index].id.clone());
+            }
             for id in close {
                 self.remember(&id);
                 if let Some(cid) = self.sessions.iter().find(|s| s.id == id).and_then(|s| s.claude_id.clone()) {
@@ -188,6 +198,7 @@ impl State {
                 self.save_plan(index);
             }
             if completed {
+                self.cleaning_plan = None;
                 self.cleanup_closed_plan(index);
             }
         }

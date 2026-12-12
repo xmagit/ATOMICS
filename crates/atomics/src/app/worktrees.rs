@@ -59,7 +59,14 @@ impl State {
             let result = if conflict {
                 Err(format!("Branch {branch} is already owned by another task or plan in {}", repo.display()))
             } else if existing {
-                Ok(PreparedWorktree { path, identity: None, warmed: false, start: None, warning: None })
+                Ok(PreparedWorktree {
+                    project: workspace::project_root(&path).ok(),
+                    path,
+                    identity: None,
+                    warmed: false,
+                    start: None,
+                    warning: None,
+                })
             } else {
                 // Refresh explicit remote bases; configured local bases stay local. An existing
                 // integration branch is already the start for dependent work.
@@ -81,7 +88,14 @@ impl State {
                     .map(|()| {
                         let warmed = git::warm_worktree(&repo, &path, &warm);
                         let start = new.then(|| git::commit_of(&repo, &branch_ref).ok().flatten()).flatten();
-                        PreparedWorktree { path, identity: None, warmed, start, warning: fresh.warning }
+                        PreparedWorktree {
+                            project: workspace::project_root(&path).ok(),
+                            path,
+                            identity: None,
+                            warmed,
+                            start,
+                            warning: fresh.warning,
+                        }
                     })
                     .map_err(|e| format!("{e:#}"))
             };
@@ -694,6 +708,7 @@ mod tests {
                         .unwrap();
                     let prepared = event.1.as_ref().unwrap();
                     let path = prepared.path.clone();
+                    assert_eq!(prepared.project.as_deref(), Some(repo.canonicalize().unwrap().as_path()));
                     assert_eq!(prepared.warmed, branch == "warm" && supported);
                     assert!(!path.join("launched").exists());
                     if branch == "failed" {
@@ -702,6 +717,7 @@ mod tests {
                     }
                     state.worktree_tx.send(event).unwrap();
                     state.runtime_tick();
+                    assert_eq!(state.project_roots[&path], repo.canonicalize().unwrap());
                     let deadline = Instant::now() + crate::test_support::scaled_timeout(Duration::from_secs(5));
                     while !path.join("launched").exists() {
                         assert!(Instant::now() < deadline, "agent never launched for {branch}");
